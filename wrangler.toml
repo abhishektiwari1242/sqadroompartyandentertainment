@@ -1,3 +1,4 @@
 name = "sqadroompartybyabhi"
 main = "worker/index.js"
 compatibility_date = "2024-12-01"
+keep_names = false
