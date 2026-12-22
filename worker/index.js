@@ -52,6 +52,46 @@ async function auth(req,DB,path){
  await query('INSERT INTO sessions VALUES(?,?,?)',key,email,now+604800000).run()
  return session(key,{email,name:user.name,avatar:user.avatar})
 }
+
+let b2Cache=null
+async function b2Auth(env){
+ if(b2Cache&&Date.now()<b2Cache.exp)return b2Cache
+ const res=await fetch('https://api.backblazeb2.com/b2api/v2/b2_authorize_account',{headers:{Authorization:'Basic '+btoa(env.B2_KEY_ID+':'+env.B2_APP_KEY)}})
+ if(!res.ok)throw Error('B2 auth failed')
+ const d=await res.json()
+ b2Cache={apiUrl:d.apiUrl,downloadUrl:d.downloadUrl,token:d.authorizationToken,exp:Date.now()+3600000}
+ return b2Cache
+}
+function makeB2(env){
+ return {
+  async put(name,buf){
+   const a=await b2Auth(env)
+   const u=await fetch(a.apiUrl+'/b2api/v2/b2_get_upload_url',{method:'POST',headers:{Authorization:a.token,'Content-Type':'application/json'},body:JSON.stringify({bucketId:env.B2_BUCKET_ID})})
+   if(!u.ok)throw Error('B2 upload url failed')
+   const {uploadUrl,authorizationToken}=await u.json()
+   const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-1',buf))).map(b=>b.toString(16).padStart(2,'0')).join('')
+   const up=await fetch(uploadUrl,{method:'POST',headers:{Authorization:authorizationToken,'X-Bz-File-Name':encodeURIComponent(name),'Content-Type':'application/octet-stream','X-Bz-Content-Sha1':hash},body:buf})
+   if(!up.ok)throw Error('B2 upload failed')
+  },
+  async get(name){
+   const a=await b2Auth(env)
+   const r=await fetch(a.downloadUrl+'/file/'+env.B2_BUCKET_NAME+'/'+encodeURIComponent(name),{headers:{Authorization:a.token}})
+   return r.ok?{body:r.body}:null
+  },
+  async delete(names){
+   try{
+    const a=await b2Auth(env)
+    for(const name of names){
+     const l=await fetch(a.apiUrl+'/b2api/v2/b2_list_file_versions',{method:'POST',headers:{Authorization:a.token,'Content-Type':'application/json'},body:JSON.stringify({bucketId:env.B2_BUCKET_ID,startFileName:name,prefix:name,maxFileCount:5})})
+     if(!l.ok)continue
+     const {files=[]}=await l.json()
+     for(const f of files)if(f.fileName===name)await fetch(a.apiUrl+'/b2api/v2/b2_delete_file_version',{method:'POST',headers:{Authorization:a.token,'Content-Type':'application/json'},body:JSON.stringify({fileName:f.fileName,fileId:f.fileId})})
+    }
+   }catch{}
+  }
+ }
+}
+
 async function cleanup(DB,BUCKET){
  if(!BUCKET)return
  for(let i=0;i<3;i++){
@@ -94,7 +134,7 @@ async function media(req,DB,BUCKET,url){
  return new Response(req.method==='HEAD'?null:stream,{status:range?206:200,headers})
 }
 let ready=false
-export default {async fetch(req,{DB,BUCKET}){
+export default {async fetch(req,env){const DB=env.DB,BUCKET=env.BUCKET||(env.B2_KEY_ID&&env.B2_APP_KEY&&env.B2_BUCKET_ID&&env.B2_BUCKET_NAME?makeB2(env):null)
  const url=new URL(req.url),path=url.pathname
  if(path==='/manifest.webmanifest')return Response.json({name:'SquadRoom',short_name:'SquadRoom',start_url:'/',scope:'/',display:'standalone',background_color:'#101014',theme_color:'#101014',icons:[192,512].map(n=>({src:'/icon'+n+'.png',sizes:n+'x'+n,type:'image/png'}))})
  if(path==='/sw.js')return new Response("self.addEventListener('install',()=>self.skipWaiting());self.addEventListener('activate',e=>e.waitUntil(self.clients.claim()));self.addEventListener('fetch',e=>{if(e.request.mode==='navigate')e.respondWith(fetch(e.request).catch(()=>new Response('<meta name=viewport content=width=device-width><body style=background:#14141a;color:white;text-align:center;font:18px\x20system-ui><h1>SquadRoom</h1><p>You are offline.</p><a style=color:white href=/>Try again</a>',{headers:{'Content-Type':'text/html'}})))})",{headers:{'Content-Type':'application/javascript','Cache-Control':'no-cache'}})
@@ -519,14 +559,14 @@ function failure(err){
  return !navigator.mediaDevices?'Open in Chrome or Safari over HTTPS':err.name==='NotAllowedError'?'Allow microphone or camera access in site settings':err.name==='NotFoundError'?'No usable microphone or camera found':err.name==='NotReadableError'?'Device busy. Close other calling apps.':err.message||'Unable to join call'
 }
 function getMedia(constraints){return navigator.mediaDevices.getUserMedia(constraints)}
-function cameraOpts(){return {facingMode:{ideal:facing},width:{ideal:saver?480:1280},height:{ideal:saver?270:720},frameRate:{ideal:saver?15:24,max:30}}}
+function cameraOpts(){return {facingMode:{ideal:facing},width:{ideal:saver?640:1920},height:{ideal:saver?360:1080},frameRate:{ideal:saver?15:30,max:60}}}
 async function enter(video){
  if(joining||local)return
  joining=true;const attempt=++epoch
  $('incoming').hidden=true;calls.hidden=false;document.body.classList.add('talking');$('state').textContent='Waiting for permission…';$('timer').textContent='';$('tools').hidden=true;$('cancel').hidden=false
  try{
  if(!navigator.mediaDevices||!window.RTCPeerConnection)throw Error('Use Chrome or Safari over HTTPS')
- const audio={echoCancellation:true,noiseSuppression:true,autoGainControl:true}
+ const audio={echoCancellation:true,noiseSuppression:true,autoGainControl:true,sampleRate:48000,channelCount:2}
  let stream
  try{stream=await getMedia({audio,video:video?cameraOpts():false})}catch(err){
  if(attempt!==epoch)return
@@ -550,11 +590,38 @@ function buttons(){
  $('share').lastElementChild.textContent=sharing?'Stop share':'Share'
  $('flip').hidden=!getCam()||!!sharing;$('camera').disabled=!!sharing
 }
+let mixCtx=null,mixTrack=null
+function outAudio(){
+ const mic=local?.getAudioTracks()[0]||null
+ const sys=sharing?.getAudioTracks()[0]||null
+ if(!sys){if(mixCtx){mixCtx.close().catch(()=>{});mixCtx=null;mixTrack=null}return mic}
+ try{
+  if(mixCtx)mixCtx.close().catch(()=>{})
+  mixCtx=new (window.AudioContext||window.webkitAudioContext)()
+  const dest=mixCtx.createMediaStreamDestination()
+  if(mic)mixCtx.createMediaStreamSource(new MediaStream([mic])).connect(dest)
+  mixCtx.createMediaStreamSource(new MediaStream([sys])).connect(dest)
+  mixTrack=dest.stream.getAudioTracks()[0]
+  return mixTrack
+ }catch{return sys||mic}
+}
+async function boostBitrate(sender,isScreen){
+ try{
+  const p=sender.getParameters()
+  if(!p.encodings||!p.encodings.length)p.encodings=[{}]
+  p.encodings[0].maxBitrate=isScreen?4000000:2500000
+  p.encodings[0].maxFramerate=isScreen?60:30
+  await sender.setParameters(p)
+ }catch{}
+}
 async function publish(){
  if(!local)return
  buttons();updateCall()
- const track=outgoing()
- await Promise.all([...peers.values()].map(e=>e.video.replaceTrack(track).catch(()=>toast('Reconnect to refresh video'))))
+ const track=outgoing(),aud=outAudio()
+ await Promise.all([...peers.values()].map(async e=>{
+  try{await e.video.replaceTrack(track);if(track)await boostBitrate(e.video,!!sharing)}catch{toast('Reconnect to refresh video')}
+  try{if(e.audio&&aud)await e.audio.replaceTrack(aud)}catch{}
+ }))
  await send('callState',info())
 }
 async function changeCamera(flip=false){
@@ -580,7 +647,7 @@ on('share',async()=>{
  if(sharing){release(sharing);sharing=null;return publish()}
  let original=local
  try{
- const screen=await navigator.mediaDevices.getDisplayMedia({video:true,audio:false})
+ const screen=await navigator.mediaDevices.getDisplayMedia({video:{width:{ideal:1920,max:1920},height:{ideal:1080,max:1080},frameRate:{ideal:30,max:60}},audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false},systemAudio:'include',surfaceSwitching:'include',selfBrowserSurface:'include'})
  if(!local||local!==original){release(screen);return}
  sharing=screen;screen.getVideoTracks()[0].onended=()=>{if(sharing===screen){sharing=null;publish()}}
  await publish()
@@ -667,11 +734,12 @@ function retry(e){
 }
 on('retry',()=>{for(const e of peers.values())if(e.pc.connectionState!=='connected')retry(e);toast('Retrying connection…')})
 function openPeer(p){
- const pc=new RTCPeerConnection({iceServers:[{urls:['stun:stun.cloudflare.com:3478','stun:stun.l.google.com:19302']}]})
+ const pc=new RTCPeerConnection({iceCandidatePoolSize:10,iceServers:[{urls:['stun:stun.cloudflare.com:3478','stun:stun.l.google.com:19302','stun:stun1.l.google.com:19302','stun:stun2.l.google.com:19302']}]})
  const e={key:p.key,sid:p.call.sid,pc,initiator:s.me<p.key,stream:new MediaStream(),waiting:[],lastTry:0,queue:Promise.resolve()}
  peers.set(p.key,e)
- pc.addTransceiver(local.getAudioTracks()[0],{direction:'sendrecv'})
+ e.audio=pc.addTransceiver(outAudio()||'audio',{direction:'sendrecv'}).sender
  e.video=pc.addTransceiver(outgoing()||'video',{direction:'sendrecv'}).sender
+ if(outgoing())boostBitrate(e.video,!!sharing)
  pc.ontrack=ev=>{e.stream.addTrack(ev.track);ev.track.onunmute=updateCall;ev.track.onmute=updateCall;updateCall()}
  let batch=[]
  pc.onicecandidate=ev=>{
@@ -691,6 +759,7 @@ async function receive(e,msg){
  if(msg.retry&&e.initiator)return retry(e)
  if(msg.desc){
  if(msg.desc.type==='answer'&&pc.signalingState!=='have-local-offer')return
+ if(msg.desc.type==='offer'&&pc.signalingState!=='stable')await pc.setLocalDescription({type:'rollback'}).catch(()=>{})
  await pc.setRemoteDescription(msg.desc)
  if(msg.desc.type==='offer'){
  await pc.setLocalDescription(await pc.createAnswer())
