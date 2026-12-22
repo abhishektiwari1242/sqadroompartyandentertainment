@@ -192,11 +192,11 @@ export default {async fetch(req,env){const DB=env.DB,BUCKET=env.BUCKET||(env.B2_
  return json({packets:other?JSON.parse(other.payload).filter(a=>a.sid===target.call.sid):[]})
  }
  if(op==='upload'&&s.mode===modes[5]){
- if(!BUCKET||!Number.isInteger(d.size)||d.size<1||d.size>536870912||!['video/mp4','video/webm','audio/mpeg','audio/mp4'].includes(d.mime))return fail('Choose MP4, WebM, M4A or MP3 up to 512 MB')
+ const mime=typeof d.mime==='string'&&/^(video|audio)\//.test(d.mime)?d.mime:'video/mp4';if(!BUCKET)return fail('Backblaze B2 / R2 storage not connected');if(!Number.isInteger(d.size)||d.size<1||d.size>1073741824)return fail('Choose a video or audio file up to 1 GB')
  await cleanup(DB,BUCKET)
  const key=uid()
  if((await DB.prepare('SELECT count(*) as n FROM films WHERE room=? AND expires>?').bind(room,now).first()).n>=3)return fail('Finish your current upload or wait for it to expire.')
- await DB.prepare('INSERT INTO films VALUES(?,?,?,?,?,0,?)').bind(key,room,id,d.size,d.mime,now+3600000).run()
+ await DB.prepare('INSERT INTO films VALUES(?,?,?,?,?,0,?)').bind(key,room,id,d.size,mime,now+3600000).run()
  return json({key})
  }
  if(now-p.last<120&&!['video','leave','signal','draw','cam','publish','callState','hang','react'].includes(op))return fail('Try again in a moment')
@@ -302,13 +302,14 @@ on('hideChat',chatToggle);on('chatBtn',chatToggle)
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&chatOpen)chatToggle()})
 function watch(a){
  if(!a.children.length){
- a.innerHTML='<h2>Watch party</h2><p>One upload, everyone controls playback.</p><div id=filmName></div><video id=movie controls playsinline hidden></video><button id=align hidden>Sync playback</button><label class=upload>Choose video or music<input id=file type=file accept="video/mp4,video/webm,audio/mpeg,audio/mp4" hidden></label><small id=progress>MP4, WebM, MP3 or M4A · Max 512 MB<br>Shared with this room for up to 6 hours</small>'
- const input=$('file'),label=$('progress')
+ a.innerHTML='<h2>Watch party</h2><p>One upload, everyone controls playback.</p><div id=filmName></div><video id=movie controls playsinline hidden></video><button id=align hidden>Sync playback</button><button type=button id=pickFile class=upload>Choose video or music</button><input id=file type=file accept="video/*,audio/*,.mp4,.mkv,.webm,.mov,.mp3,.m4a" style="position:fixed;top:-9999px;opacity:0"><small id=progress>MP4, WebM, MKV, MP3 or M4A · Max 1 GB<br>Shared with this room for up to 6 hours</small>'
+ const input=$('file'),label=$('progress'),pick=$('pickFile')
+ pick.onclick=()=>input.click()
  input.onchange=async()=>{
  const file=input.files[0];if(!file)return
  input.disabled=true
  try{
- const {key}=await api('upload',{size:file.size,mime:file.type})
+ const ext=file.name.split('.').pop().toLowerCase(),mime=file.type||({mp4:'video/mp4',webm:'video/webm',mkv:'video/x-matroska',mov:'video/quicktime',mp3:'audio/mpeg',m4a:'audio/mp4'}[ext]||'video/mp4');const {key}=await api('upload',{size:file.size,mime})
  const size=4194304
  for(let offset=0;offset<file.size;offset+=size){
  if(!$('file')||input!==$('file'))return
@@ -619,7 +620,7 @@ async function publish(){
  buttons();updateCall()
  const track=outgoing(),aud=outAudio()
  await Promise.all([...peers.values()].map(async e=>{
-  try{await e.video.replaceTrack(track);if(track)await boostBitrate(e.video,!!sharing)}catch{toast('Reconnect to refresh video')}
+  try{if(e.video){await e.video.replaceTrack(track);if(track)await boostBitrate(e.video,!!sharing)}}catch{toast('Reconnect to refresh video')}
   try{if(e.audio&&aud)await e.audio.replaceTrack(aud)}catch{}
  }))
  await send('callState',info())
@@ -735,12 +736,20 @@ function retry(e){
 on('retry',()=>{for(const e of peers.values())if(e.pc.connectionState!=='connected')retry(e);toast('Retrying connection…')})
 function openPeer(p){
  const pc=new RTCPeerConnection({iceCandidatePoolSize:10,iceServers:[{urls:['stun:stun.cloudflare.com:3478','stun:stun.l.google.com:19302','stun:stun1.l.google.com:19302','stun:stun2.l.google.com:19302']}]})
- const e={key:p.key,sid:p.call.sid,pc,initiator:s.me<p.key,stream:new MediaStream(),waiting:[],lastTry:0,queue:Promise.resolve()}
+ const e={key:p.key,sid:p.call.sid,pc,initiator:s.me<p.key,stream:new MediaStream(),waiting:[],lastTry:0,queue:Promise.resolve(),audio:null,video:null}
  peers.set(p.key,e)
- e.audio=pc.addTransceiver(outAudio()||'audio',{direction:'sendrecv'}).sender
- e.video=pc.addTransceiver(outgoing()||'video',{direction:'sendrecv'}).sender
- if(outgoing())boostBitrate(e.video,!!sharing)
- pc.ontrack=ev=>{e.stream.addTrack(ev.track);ev.track.onunmute=updateCall;ev.track.onmute=updateCall;updateCall()}
+ if(e.initiator){
+  e.audio=pc.addTransceiver(outAudio()||'audio',{direction:'sendrecv'}).sender
+  e.video=pc.addTransceiver(outgoing()||'video',{direction:'sendrecv'}).sender
+  if(outgoing())boostBitrate(e.video,!!sharing)
+ }
+ pc.ontrack=ev=>{
+  if(!e.stream.getTracks().some(t=>t.id===ev.track.id))e.stream.addTrack(ev.track)
+  ev.track.onunmute=updateCall;ev.track.onmute=updateCall;ev.track.onended=updateCall
+  updateCall()
+  const v=$('tile'+e.key)?.querySelector('video')
+  if(v){v.srcObject=e.stream;v.play().catch(()=>{})}
+ }
  let batch=[]
  pc.onicecandidate=ev=>{
  if(!ev.candidate)return
@@ -762,8 +771,13 @@ async function receive(e,msg){
  if(msg.desc.type==='offer'&&pc.signalingState!=='stable')await pc.setLocalDescription({type:'rollback'}).catch(()=>{})
  await pc.setRemoteDescription(msg.desc)
  if(msg.desc.type==='offer'){
- await pc.setLocalDescription(await pc.createAnswer())
- signal(e,{desc:pc.localDescription})
+  for(const tr of pc.getTransceivers()){
+   const kind=tr.receiver.track?.kind
+   if(kind==='audio'&&!e.audio){tr.direction='sendrecv';e.audio=tr.sender;const a=outAudio();if(a)await tr.sender.replaceTrack(a).catch(()=>{})}
+   if(kind==='video'&&!e.video){tr.direction='sendrecv';e.video=tr.sender;const v=outgoing();if(v){await tr.sender.replaceTrack(v).catch(()=>{});boostBitrate(e.video,!!sharing)}}
+  }
+  await pc.setLocalDescription(await pc.createAnswer())
+  signal(e,{desc:pc.localDescription})
  }
  }
  if(msg.ice)e.waiting.push(...msg.ice)
