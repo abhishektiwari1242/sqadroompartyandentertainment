@@ -327,10 +327,14 @@ function watch(a){
   }
   $('fullBtn').onclick=()=>{
    const box=$('playerBox')
-   if(document.fullscreenElement)document.exitFullscreen().catch(()=>{})
-   else if(box.requestFullscreen)box.requestFullscreen().catch(()=>{const v=$('movie');if(!v.hidden&&v.webkitEnterFullscreen)v.webkitEnterFullscreen()})
-   else if(!$('movie').hidden&&$('movie').webkitEnterFullscreen)$('movie').webkitEnterFullscreen()
+   const on=box.classList.toggle('theater')
+   document.body.classList.toggle('cinema',on)
+   $('fullBtn').textContent=on?'Exit Fullscreen':'Fullscreen'
+   if(on&&document.documentElement.requestFullscreen)document.documentElement.requestFullscreen().catch(()=>{})
+   else if(!on&&document.fullscreenElement)document.exitFullscreen().catch(()=>{})
   }
+  const exBtn=document.createElement('button');exBtn.type='button';exBtn.id='exitCinema';exBtn.textContent='✕ Exit';exBtn.onclick=()=>$('fullBtn').click()
+  $('playerBox').append(exBtn)
   $('speed').onchange=()=>{
    const r=Number($('speed').value)||1
    if(s.film?.yt&&ytPlayer?.setPlaybackRate){ytPlayer.setPlaybackRate(r);send('video',{key:s.film.key,time:ytPlayer.getCurrentTime?.()||0,playing:ytPlayer.getPlayerState?.()===1,rate:r})}
@@ -626,13 +630,45 @@ const fresh=()=>Array.from(crypto.getRandomValues(new Uint32Array(4)),x=>x.toStr
 const info=()=>({sid,pub:backup?.pub,camera:!!outgoing(),muted,sharing:!!sharing})
 function release(stream){stream?.getTracks().forEach(t=>t.stop())}
 async function keepAwake(){try{if(local&&document.visibilityState==='visible'&&navigator.wakeLock)wake=await navigator.wakeLock.request('screen')}catch{}}
-document.addEventListener('visibilitychange',()=>{if(!document.hidden){keepAwake();sync()}})
+// Native App Lock: block right-click, long-press copy, pinch/ctrl zoom, add haptics
+document.addEventListener('contextmenu',e=>{if(!e.target.closest('input,textarea'))e.preventDefault()})
+document.addEventListener('selectstart',e=>{if(!e.target.closest('input,textarea'))e.preventDefault()})
+document.addEventListener('gesturestart',e=>e.preventDefault(),{passive:false})
+document.addEventListener('gesturechange',e=>e.preventDefault(),{passive:false})
+document.addEventListener('wheel',e=>{if(e.ctrlKey)e.preventDefault()},{passive:false})
+document.addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&['+','-','=','0'].includes(e.key))e.preventDefault()})
+document.addEventListener('click',e=>{if(e.target.closest('button'))navigator.vibrate?.(12)})
+
+// Background Audio/Video Call & MediaSession Keep-Alive
+let bgOsc=null
+function bgKeepAlive(on){
+ try{
+  if(on){
+   audio??=new (window.AudioContext||window.webkitAudioContext)()
+   if(audio.state==='suspended')audio.resume().catch(()=>{})
+   if(!bgOsc){const g=audio.createGain();g.gain.value=0.00001;const o=audio.createOscillator();o.frequency.value=1;o.connect(g).connect(audio.destination);o.start();bgOsc=o}
+   if('mediaSession' in navigator){
+    navigator.mediaSession.metadata=new MediaMetadata({title:'SquadRoom Live Call',artist:'Room '+(room||'Active'),album:'Background Audio Active'})
+    navigator.mediaSession.playbackState='playing'
+    navigator.mediaSession.setActionHandler('pause',()=>{})
+    navigator.mediaSession.setActionHandler('play',()=>{audio?.resume().catch(()=>{})})
+   }
+  }else{
+   if(bgOsc){try{bgOsc.stop()}catch{}bgOsc=null}
+   if('mediaSession' in navigator)navigator.mediaSession.playbackState='none'
+  }
+ }catch{}
+}
+document.addEventListener('visibilitychange',()=>{
+ if(local){audio?.resume().catch(()=>{});for(const v of stage.querySelectorAll('video'))v.play().catch(()=>{})}
+ if(!document.hidden){keepAwake();sync()}
+})
 function stop(){
  clearBackup();$('notice').close();$('minimize').textContent='↙';$('minimize').setAttribute('aria-label','Minimize call');hadPeer=false;invitedAt=0;tired=false;epoch++;joining=false;sid='';started=0;pinned='';muted=false;facing='user'
  for(const entry of peers.values())entry.pc.close()
  peers.clear();seen.clear();release(local);release(sharing);local=sharing=null
  stage.replaceChildren();calls.hidden=true;calls.classList.remove('mini');$('incoming').hidden=true
- document.body.classList.remove('talking','compact');wake?.release().catch(()=>{});wake=null
+ document.body.classList.remove('talking','compact');wake?.release().catch(()=>{});wake=null;bgKeepAlive(false);calls.style.cssText=''
  $('unblock').hidden=true;$('moreTools').hidden=true
 }
 async function hang(){
@@ -664,7 +700,7 @@ async function enter(video){
  if(attempt!==epoch){send('hang',{sid:key});return}
  joining=false;ringStart=invitedAt=Date.now();heartbeat=Date.now();$('tools').hidden=false;$('cancel').hidden=true
  $('share').hidden=!navigator.mediaDevices.getDisplayMedia
- keepAwake();buttons();updateCall();await sync()
+ keepAwake();bgKeepAlive(true);buttons();updateCall();await sync()
  }catch(err){if(epoch===attempt){stop();toast(failure(err))}}
 }
 function buttons(){
@@ -738,13 +774,74 @@ on('share',async()=>{
  await publish()
  }catch{toast('Screen sharing cancelled or unavailable')}
 })
+let pipSizeIdx=0
+const pipSizes=[[180,140],[240,185],[310,240]]
+function clampPip(){
+ if(!calls.classList.contains('mini'))return
+ const r=calls.getBoundingClientRect()
+ const maxX=Math.max(8,window.innerWidth-r.width-8),maxY=Math.max(8,window.innerHeight-r.height-8)
+ const x=Math.min(maxX,Math.max(8,r.left)),y=Math.min(maxY,Math.max(8,r.top))
+ calls.style.left=x+'px';calls.style.top=y+'px';calls.style.right='auto';calls.style.bottom='auto'
+}
 function minimize(){
  const small=calls.classList.toggle('mini')
  document.body.classList.toggle('compact',small)
  $('minimize').setAttribute('aria-label',small?'Expand call':'Minimize call')
  $('minimize').textContent=small?'↗':'↙'
  $('moreTools').hidden=true
+ if(small){
+  const [w,h]=pipSizes[pipSizeIdx]
+  calls.style.width=Math.min(w,window.innerWidth-24)+'px'
+  calls.style.height=Math.min(h,window.innerHeight-24)+'px'
+  calls.style.left=Math.max(10,window.innerWidth-Math.min(w,window.innerWidth-24)-14)+'px'
+  calls.style.top=Math.max(10,window.innerHeight-Math.min(h,window.innerHeight-24)-110)+'px'
+  calls.style.right='auto';calls.style.bottom='auto'
+ }else{calls.style.cssText=''}
 }
+// Drag & Resize for Floating Mini PiP
+(()=>{
+ let drag=null,resz=null
+ calls.addEventListener('pointerdown',e=>{
+  if(!calls.classList.contains('mini'))return
+  if(e.target.closest('#pipResize')){
+   e.stopPropagation();e.preventDefault()
+   const r=calls.getBoundingClientRect()
+   resz={id:e.pointerId,x:e.clientX,y:e.clientY,w:r.width,h:r.height}
+   calls.setPointerCapture(e.pointerId);return
+  }
+  if(e.target.closest('button'))return
+  const r=calls.getBoundingClientRect()
+  drag={id:e.pointerId,dx:e.clientX-r.left,dy:e.clientY-r.top,moved:false}
+  calls.setPointerCapture(e.pointerId)
+ })
+ calls.addEventListener('pointermove',e=>{
+  if(resz&&e.pointerId===resz.id){
+   const nw=Math.min(Math.max(140,resz.w+(e.clientX-resz.x)),window.innerWidth-16)
+   const nh=Math.min(Math.max(110,resz.h+(e.clientY-resz.y)),window.innerHeight-16)
+   calls.style.width=nw+'px';calls.style.height=nh+'px';clampPip();return
+  }
+  if(drag&&e.pointerId===drag.id){
+   drag.moved=true
+   const r=calls.getBoundingClientRect()
+   const x=Math.min(Math.max(8,e.clientX-drag.dx),window.innerWidth-r.width-8)
+   const y=Math.min(Math.max(8,e.clientY-drag.dy),window.innerHeight-r.height-8)
+   calls.style.left=x+'px';calls.style.top=y+'px';calls.style.right='auto';calls.style.bottom='auto'
+  }
+ })
+ calls.addEventListener('pointerup',e=>{if(drag?.id===e.pointerId)drag=null;if(resz?.id===e.pointerId)resz=null})
+ calls.addEventListener('pointercancel',()=>{drag=null;resz=null})
+ window.addEventListener('resize',clampPip)
+})()
+on('pipSize',()=>{pipSizeIdx=(pipSizeIdx+1)%pipSizes.length;const [w,h]=pipSizes[pipSizeIdx];calls.style.width=Math.min(w,window.innerWidth-24)+'px';calls.style.height=Math.min(h,window.innerHeight-24)+'px';clampPip()})
+on('pipMute',()=>$('mute').click())
+on('sysPip',async()=>{
+ try{
+  const v=stage.querySelector('.person.major video')||stage.querySelector('video')
+  if(document.pictureInPictureElement)await document.exitPictureInPicture()
+  else if(v&&v.requestPictureInPicture)await v.requestPictureInPicture()
+  else toast('System PiP not supported on this browser')
+ }catch{toast('Tap video first to enable background PiP')}
+})
 on('minimize',minimize);on('more',()=>$('moreTools').hidden=!$('moreTools').hidden)
 on('call',()=>enter(true));on('voice',()=>enter(false));on('accept',()=>enter(true));on('acceptVoice',()=>enter(false))
 on('decline',()=>{declined=s.people.find(p=>p.call&&p.key!==s.me)?.call.sid;$('incoming').hidden=true})
@@ -919,7 +1016,7 @@ function burst(){
 }
 
 }
-const html=`<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="apple-mobile-web-app-capable" content="yes"><meta name=theme-color content="#111116"><link rel="manifest" href="/manifest.webmanifest"><link rel="apple-touch-icon" href="/icon192.png"><title>SquadRoom • Hang out together</title>
+const html=`<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover"><meta name="apple-mobile-web-app-capable" content="yes"><meta name=theme-color content="#111116"><link rel="manifest" href="/manifest.webmanifest"><link rel="apple-touch-icon" href="/icon192.png"><title>SquadRoom • Hang out together</title>
 <style>
 *{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 56% 0,#1b162f,transparent 65%),#0d0d16;color:#f8f7ff;font:16px system-ui,sans-serif;min-height:100vh}button,select,input{font:inherit;color:inherit;border:1px solid #3a354d;background:#252236;padding:12px 18px;border-radius:13px;font-weight:600;max-width:100%}button,select{cursor:pointer}button:hover:not(:disabled){filter:brightness(1.2);border-color:#a18cfa;transform:translateY(-2px)}button{transition:.16s}button:disabled{opacity:.58;cursor:auto}button:focus-visible,input:focus{outline:2px solid #b493ff}header{border-bottom:1px solid #ffffff10;background:#10101beb}nav,main{width:min(1120px,91%);margin:auto}nav,.row,.card,#profile,.brand,.tile{display:flex;align-items:center;gap:12px}nav{height:82px;justify-content:space-between}.brand{font-size:24px;letter-spacing:-1px;font-weight:830;gap:9px}.brand svg{width:39px;height:40px;fill:#ab89ff;stroke:none}.brand span span{color:#bca1ff}#profile{background:#1c1b2b;border-color:#353144;border-radius:30px;padding:6px 14px 6px 6px;font-size:14px}#avatar,.tile{display:grid;place-content:center}#avatar{background:#c8afff;color:#321454;width:32px;height:32px;border-radius:50%}#nick{max-width:110px;overflow:hidden;text-overflow:ellipsis}main{padding:40px 0}.hero{position:relative;isolation:isolate;overflow:hidden;border-radius:28px;background:#211938;border:1px solid #44345f;padding:50px 48px;min-height:348px}#art{position:absolute;top:0;right:0;height:100%;width:85%;image-rendering:pixelated;z-index:-2}.hero:before{content:'';position:absolute;inset:0;background:linear-gradient(90deg,#211837 0%,#211837fa 20%,#211837d9 32%,transparent 65%);z-index:-1}.tag{font-size:11px;letter-spacing:2px;font-weight:750;color:#d4beff}.tag b{color:#9cf5d3;font-size:15px;margin-right:6px}h1{font-size:clamp(40px,4.6vw,64px);letter-spacing:-.055em;line-height:1.05;margin:18px 0 14px}h1 span{color:#bd9aff}p{color:#c7c1d9;line-height:1.6;margin:10px 0 26px}.primary{background:#8856ee;border-color:#ac87ff;box-shadow:0 4px 24px #8647f436;color:white}.hero button{padding:14px 22px;display:flex;align-items:center;gap:10px}svg{width:21px;height:21px;fill:none;stroke:currentColor;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}h2{letter-spacing:-.8px;margin:0;font-size:25px}.section{justify-content:space-between;margin:36px 0 19px}small,.muted{color:#a29db8;font-size:14px;font-weight:400}#cards{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}.card{padding:23px 21px;text-align:left;gap:17px;background:#191927;border-color:#2d2b40;border-radius:19px;font-size:17px;letter-spacing:-.35px}.card small{display:block;margin-top:5px;letter-spacing:0}.tile{border-radius:16px;width:58px;height:58px;flex:none;color:var(--c);background:color-mix(in srgb,var(--c) 14%,#141421);box-shadow:inset 0 0 0 1px #ffffff09}.tile svg{width:32px;height:32px}.card i{font-style:normal;margin-left:auto;color:#88829d;font-size:20px}.c5{--c:#ff829e}.c6{--c:#4ddbc5}.c2{--c:#ffca66}.c3{--c:#bb94ff}.c1{--c:#75aeff}.c4{--c:#f18fd8}
 dialog,.panel{background:#1b192a;color:white;border:1px solid #353148;border-radius:22px;padding:24px;min-width:0}dialog{width:min(420px,92%)}dialog::backdrop{background:#060511bb;backdrop-filter:blur(7px)}#close{float:right;padding:4px 10px}label{display:block;margin-top:22px;color:#cac3de;font-size:14px}input{background:#100e1d;width:100%;margin-top:7px}#action{width:100%;margin-top:15px}#toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);padding:14px;background:#48327d;border-radius:13px;z-index:3}#err{color:#ffaaae}.layout{display:grid;grid-template-columns:1fr 340px;gap:18px}.wrap{flex-wrap:wrap;margin-bottom:16px}#people span{background:#302644;padding:7px 12px;border-radius:18px;font-size:14px}#people button{padding:0 6px;margin-left:6px}#activity{text-align:center;padding:30px 0;overflow-wrap:anywhere}#activity button{margin:4px}.board{display:grid;grid-template-columns:repeat(3,1fr);max-width:310px;margin:auto}.board button{aspect-ratio:1;font-size:32px;color:#c6abff}#msgs{height:310px;overflow:auto;overflow-wrap:anywhere;margin:15px 0}#msgs p{margin:8px 0}#msgs b{color:#b99aff}#msg{margin:0;min-width:0}video{width:100%;max-height:330px;background:black;border-radius:12px}#calls video{width:48%}#pad{background:white;width:100%;touch-action:none;border-radius:16px}#status{color:#88e8ca}button#leave{color:#ffacb6;margin-left:auto}[hidden]{display:none!important}
@@ -985,6 +1082,23 @@ body.talking:not(.compact){overflow:hidden}#calls{position:fixed;inset:0;height:
 @media(max-width:730px){#playerBox{max-height:56dvh;border-radius:12px}.ytbar{flex-direction:column}#stage .person video{object-fit:contain!important}}
 @media(max-height:500px) and (orientation:landscape){#playerBox{max-height:82dvh;width:auto;max-width:100%;margin:6px auto}#stage .person video{object-fit:contain!important;width:100%;height:100%}}
 
+
+*{user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;-webkit-user-drag:none}
+input,textarea{user-select:text;-webkit-user-select:text}
+html,body{touch-action:manipulation;overscroll-behavior:none}
+#calls.mini{z-index:70!important;touch-action:none;cursor:grab;border:1.5px solid #ffffff44;box-shadow:0 12px 38px #0009}
+#calls.mini:active{cursor:grabbing}
+.pipOnly{display:none!important}
+#calls.mini .pipOnly{display:flex!important;align-items:center;justify-content:center}
+#calls.mini .callhead{gap:4px;top:6px;left:6px}
+#calls.mini .callhead button{min-height:30px;height:30px;width:30px;padding:0;font-size:14px;background:#141419b5;backdrop-filter:blur(8px)}
+#pipResize{position:absolute;right:0;bottom:0;width:24px;height:24px;z-index:8;cursor:nwse-resize;background:linear-gradient(135deg,transparent 50%,#ffffff88 50%);border-bottom-right-radius:20px}
+#calls #sysPip{width:44px;font-size:18px;padding:0;flex-shrink:0}
+#playerBox.theater{position:fixed!important;inset:0!important;z-index:50!important;width:100vw!important;height:100dvh!important;max-width:none!important;max-height:none!important;margin:0!important;border-radius:0!important;aspect-ratio:auto!important;background:#000!important}
+#exitCinema{display:none;position:absolute;top:14px;left:14px;z-index:6;background:#111c;color:#fff;border:1px solid #fff3;padding:8px 14px;border-radius:20px;font-size:13px}
+#playerBox.theater #exitCinema{display:block}
+.pop{z-index:99!important}
+
 </style>
 <header><nav><div class=brand><svg viewBox="0 0 40 40"><path d="M3 34V19a17 17 0 0134 0v15q0 6-6 2l-5-4-6 5-6-5-5 4q-6 4-6-2"/><g fill="var(--bg)"><rect x="12" y="15" width="5" height="9" rx="2.5"/><rect x="23" y="15" width="5" height="9" rx="2.5"/></g></svg>SquadRoom</div><button id=install hidden>Install</button><button id=theme><svg viewBox="0 0 24 24"><path d="M20 15A9 9 0 019 4a9 9 0 1 0 11 11Z"/></svg></button><button id=profile><b id=avatar></b><span id=nick></span></button></nav></header>
 <main id=home><div class=hero id=hero><div class=cover><canvas id=art width=440 height=160></canvas><div class=badge>✦ &nbsp; SquadRoom Originals</div></div><div class=intro><div class=tag>PRIVATE HANGOUT</div><h1>Bring your <br>squad together.</h1><p>Watch, play and chat in your own room.</p><div class=row><button id=create class=primary><svg viewBox="0 0 24 24"><path d="M12 4v16M4 12h16"/></svg>Create room</button><button id=join><svg viewBox="0 0 24 24"><path d="M14 3h6v18h-6M3 12h12m-5-5 5 5-5 5"/></svg>Join room</button></div></div></div>
@@ -1001,7 +1115,7 @@ body.talking:not(.compact){overflow:hidden}#calls{position:fixed;inset:0;height:
 <div class=layout><section class=panel><div class="row wrap"><select id=choose aria-label=Activity></select><button id=reset>Restart</button></div><div class=callbar><button id=call class=primary>Video call</button><button id=voice>Voice call</button><small id=callNote></small></div>
 <div id=incoming class=glass hidden><strong id=caller></strong><small>Everyone in this room can join</small><div><button id=accept class=primary>Video</button> <button id=acceptVoice>Voice</button> <button id=decline>Dismiss</button></div></div>
 <section id=calls hidden>
-<div class=callhead><button id=minimize aria-label="Minimize call">↙</button><div><strong id=state></strong><small id=timer></small></div><button id=backup hidden>Use backup</button><button id=retry hidden>Retry</button></div>
+<div class=callhead><button id=minimize aria-label="Minimize call">↙</button><button id=pipSize class=pipOnly aria-label="Resize PiP">⤢</button><button id=pipMute class=pipOnly aria-label="Mute">🎙️</button><button id=sysPip aria-label="Background PiP" title="Float in background">⧉</button><div><strong id=state></strong><small id=timer></small></div><button id=backup hidden>Use backup</button><button id=retry hidden>Retry</button></div><div id=pipResize class=pipOnly title="Drag to resize"></div>
 <div id=stage></div>
 <button id=unblock hidden>Tap for sound</button><button id=cancel>Cancel</button>
 <div id=moreTools class=glass hidden><button id=share><span>Share</span></button><button id=flip>Flip camera</button><button id=data>Data saver</button><button id=fit>Fit video</button></div>
