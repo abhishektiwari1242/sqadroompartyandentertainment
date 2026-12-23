@@ -234,7 +234,12 @@ export default {async fetch(req,env){const DB=env.DB,BUCKET=env.BUCKET||(env.B2_
  await DB.prepare('UPDATE films SET expires=? WHERE key=?').bind(now+21600000,f.key).run()
  if(s.film&&s.film.key!==f.key)await DB.prepare('UPDATE films SET expires=0 WHERE key=?').bind(s.film.key).run()
  s.film={key:f.key,name:String(d.name).slice(0,90)};s.video=null
- }else if(s.mode===modes[5]&&op==='video'&&s.film&&d.key===s.film.key&&Number.isFinite(d.time))s.video={time:d.time,playing:!!d.playing,t:now,by:p.key}
+ }else if(s.mode===modes[5]&&op==='yt'&&d&&typeof d.url==='string'){
+ const u=d.url.trim(),ytm=u.match(/(?:youtu\.be\/|youtube\.com\/(?:watch\?v=|embed\/|shorts\/|live\/))([a-zA-Z0-9_-]{11})/)
+ if(ytm){s.film={key:'yt:'+ytm[1],yt:ytm[1],name:String(d.name||'YouTube Video').slice(0,90)};s.video={time:0,playing:true,rate:1,t:now,by:p.key}}
+ else if(/^https?:\/\//i.test(u)){s.film={key:'url:'+uid(),url:u.slice(0,500),name:String(d.name||'Direct Video').slice(0,90)};s.video={time:0,playing:true,rate:1,t:now,by:p.key}}
+ else return fail('Paste a valid YouTube or video URL')
+ }else if(s.mode===modes[5]&&op==='video'&&s.film&&d.key===s.film.key&&Number.isFinite(d.time))s.video={time:d.time,playing:!!d.playing,rate:Number(d.rate)>0?Math.min(2,Math.max(0.5,Number(d.rate))):1,t:now,by:p.key}
  else if(s.mode===modes[6]&&op==='draw'&&Array.isArray(d)&&d.length<=600&&d.every(Number.isFinite))s.strokes=s.strokes.slice(-79).concat([d])
  else return fail('Action unavailable')
  let result=row?await DB.prepare('UPDATE lounges SET state=?,rev=rev+1,expires=? WHERE code=? AND rev=?').bind(JSON.stringify(s),s.people.length?now+21600000:0,room,row.rev).run():await DB.prepare('INSERT INTO lounges VALUES (?,?,1,?)').bind(room,JSON.stringify(s),now+21600000).run()
@@ -300,52 +305,131 @@ authAPI('me').then(()=>{if(!account){name=localStorage.getItem('nick')||'Guest';
 function chatToggle(){chatOpen=!chatOpen;$('drawer').hidden=!chatOpen;$('dot').hidden=true;if(chatOpen){$('msgs').scrollTop=$('msgs').scrollHeight;$('msg').focus()}}
 on('hideChat',chatToggle);on('chatBtn',chatToggle)
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&chatOpen)chatToggle()})
+let ytApiReady=null,ytPlayer=null,ytKey='',remoteUntil=0
+function loadYT(){
+ if(window.YT&&window.YT.Player)return Promise.resolve(window.YT)
+ if(ytApiReady)return ytApiReady
+ ytApiReady=new Promise(res=>{
+  const prev=window.onYouTubeIframeAPIReady
+  window.onYouTubeIframeAPIReady=()=>{prev?.();res(window.YT)}
+  const sc=document.createElement('script');sc.src='https://www.youtube.com/iframe_api';document.head.append(sc)
+ })
+ return ytApiReady
+}
 function watch(a){
  if(!a.children.length){
- a.innerHTML='<h2>Watch party</h2><p>One upload, everyone controls playback.</p><div id=filmName></div><video id=movie controls playsinline hidden></video><button id=align hidden>Sync playback</button><button type=button id=pickFile class=upload>Choose video or music</button><input id=file type=file accept="video/*,audio/*,.mp4,.mkv,.webm,.mov,.mp3,.m4a" style="position:fixed;top:-9999px;opacity:0"><small id=progress>MP4, WebM, MKV, MP3 or M4A · Max 1 GB<br>Shared with this room for up to 6 hours</small>'
- const input=$('file'),label=$('progress'),pick=$('pickFile')
- pick.onclick=()=>input.click()
- input.onchange=async()=>{
- const file=input.files[0];if(!file)return
- input.disabled=true
- try{
- const ext=file.name.split('.').pop().toLowerCase(),mime=file.type||({mp4:'video/mp4',webm:'video/webm',mkv:'video/x-matroska',mov:'video/quicktime',mp3:'audio/mpeg',m4a:'audio/mp4'}[ext]||'video/mp4');const {key}=await api('upload',{size:file.size,mime})
- const size=4194304
- for(let offset=0;offset<file.size;offset+=size){
- if(!$('file')||input!==$('file'))return
- label.textContent='Uploading '+Math.floor(offset*100/file.size)+'%'
- const res=await fetch('/part/'+key+'/'+offset/size,{method:'PUT',headers:{'X-Guest':id},body:file.slice(offset,offset+size)})
- if(!res.ok)throw Error('Upload interrupted. Try again.')
+  a.innerHTML='<h2>Watch party</h2><p>Upload a movie or paste a YouTube link — synced for everyone.</p><div id=filmName></div><div id=playerBox hidden><video id=movie controls playsinline webkit-playsinline hidden></video><div id=ytWrap hidden><div id=ytPlayer></div></div><button type=button id=tapSync class=primary hidden>Tap to Sync &amp; Play</button></div><div id=watchCtrls class="row wrap" hidden><button type=button id=align>Sync now</button><select id=speed aria-label="Playback speed"><option value="0.5">0.5x</option><option value="1" selected>1x</option><option value="1.25">1.25x</option><option value="1.5">1.5x</option><option value="2">2x</option></select><button type=button id=fullBtn>Fullscreen</button></div><form id=ytForm class=ytbar><input id=ytInput placeholder="Paste YouTube or direct MP4 link…" autocomplete=off><button class=primary type=submit>Play Link</button></form><button type=button id=pickFile class=upload>Choose video or music</button><input id=file type=file accept="video/*,audio/*,.mp4,.mkv,.webm,.mov,.mp3,.m4a" style="position:fixed;top:-9999px;opacity:0"><small id=progress>MP4, WebM, MKV, MP3 or M4A · Max 1 GB<br>Shared with this room for up to 6 hours</small>'
+  const input=$('file'),label=$('progress'),pick=$('pickFile')
+  pick.onclick=()=>input.click()
+  $('ytForm').onsubmit=async e=>{
+   e.preventDefault();const u=$('ytInput').value.trim();if(!u)return
+   try{await api('yt',{url:u});$('ytInput').value='';toast('Loading link for everyone…');await sync()}catch(err){toast(err.message)}
+  }
+  $('fullBtn').onclick=()=>{
+   const box=$('playerBox')
+   if(document.fullscreenElement)document.exitFullscreen().catch(()=>{})
+   else if(box.requestFullscreen)box.requestFullscreen().catch(()=>{const v=$('movie');if(!v.hidden&&v.webkitEnterFullscreen)v.webkitEnterFullscreen()})
+   else if(!$('movie').hidden&&$('movie').webkitEnterFullscreen)$('movie').webkitEnterFullscreen()
+  }
+  $('speed').onchange=()=>{
+   const r=Number($('speed').value)||1
+   if(s.film?.yt&&ytPlayer?.setPlaybackRate){ytPlayer.setPlaybackRate(r);send('video',{key:s.film.key,time:ytPlayer.getCurrentTime?.()||0,playing:ytPlayer.getPlayerState?.()===1,rate:r})}
+   else if($('movie')&&!$('movie').hidden){$('movie').playbackRate=r;send('video',{key:s.film.key,time:$('movie').currentTime,playing:!$('movie').paused&&!$('movie').ended,rate:r})}
+  }
+  input.onchange=async()=>{
+   const file=input.files[0];if(!file)return
+   input.disabled=true
+   try{
+    const ext=file.name.split('.').pop().toLowerCase(),mime=file.type||({mp4:'video/mp4',webm:'video/webm',mkv:'video/x-matroska',mov:'video/quicktime',mp3:'audio/mpeg',m4a:'audio/mp4'}[ext]||'video/mp4');const {key}=await api('upload',{size:file.size,mime})
+    const size=4194304
+    for(let offset=0;offset<file.size;offset+=size){
+     if(!$('file')||input!==$('file'))return
+     label.textContent='Uploading '+Math.floor(offset*100/file.size)+'%'
+     const res=await fetch('/part/'+key+'/'+offset/size,{method:'PUT',headers:{'X-Guest':id},body:file.slice(offset,offset+size)})
+     if(!res.ok)throw Error('Upload interrupted. Try again.')
+    }
+    await api('publish',{key,name:file.name});label.textContent='Ready for everyone · Original quality';await sync()
+   }catch(err){label.textContent=err.message}finally{input.disabled=false;input.value=''}
+  }
  }
- await api('publish',{key,name:file.name});label.textContent='Ready for everyone · Original quality';await sync()
- }catch(err){label.textContent=err.message}finally{input.disabled=false;input.value=''}
+ const v=$('movie'),z=s.video,box=$('playerBox'),ctrls=$('watchCtrls'),ytWrap=$('ytWrap'),tap=$('tapSync')
+ if(!s.film){box.hidden=ctrls.hidden=true;return}
+ box.hidden=ctrls.hidden=false
+ $('filmName').textContent=s.film.name
+ if(s.film.yt){
+  v.hidden=true;if(!v.paused)v.pause();ytWrap.hidden=false
+  if(ytKey!==s.film.key){
+   ytKey=s.film.key;videoTime=0;tap.hidden=true
+   const key=s.film.key,vid=s.film.yt
+   loadYT().then(YT=>{
+    if(ytKey!==key)return
+    if(ytPlayer&&ytPlayer.loadVideoById){ytPlayer.loadVideoById(vid);return}
+    let save
+    ytPlayer=new YT.Player('ytPlayer',{
+     videoId:vid,width:'100%',height:'100%',
+     playerVars:{playsinline:1,rel:0,modestbranding:1,origin:location.origin},
+     events:{
+      onReady:()=>{videoTime=0;watch(a)},
+      onStateChange:ev=>{
+       if(Date.now()<remoteUntil||ytKey!==key)return
+       if(ev.data===1||ev.data===2){
+        clearTimeout(save);save=setTimeout(()=>{
+         if(ytKey===key)send('video',{key,time:ytPlayer.getCurrentTime?.()||0,playing:ev.data===1,rate:ytPlayer.getPlaybackRate?.()||1})
+        },180)
+       }
+      }
+     }
+    })
+   })
+   $('align').onclick=()=>{videoTime=0;watch(a)}
+   tap.onclick=()=>{tap.hidden=true;videoTime=0;watch(a)}
+  }
+  if(ytPlayer&&ytPlayer.getPlayerState&&z){
+   const desired=z.time+(z.playing?(s.now-z.t)/1000*(z.rate||1):0)
+   const cur=ytPlayer.getCurrentTime?.()||0,st=ytPlayer.getPlayerState()
+   const isNew=z.t!==videoTime,drift=Math.abs(cur-desired)
+   if(isNew||(z.playing&&drift>1.2&&Date.now()>remoteUntil)){
+    const manual=videoTime===0;videoTime=z.t
+    if(z.by===s.me&&!manual&&drift<=1.2)return
+    remoteUntil=Date.now()+900
+    if(z.rate&&ytPlayer.setPlaybackRate){ytPlayer.setPlaybackRate(z.rate);$('speed').value=String(z.rate)}
+    if(drift>0.7)ytPlayer.seekTo(desired,true)
+    if(z.playing&&st!==1)ytPlayer.playVideo()
+    if(!z.playing&&st===1)ytPlayer.pauseVideo()
+   }
+  }
+  return
  }
- }
- const v=$('movie'),z=s.video
- if(!s.film)return
+ ytWrap.hidden=true;if(ytPlayer&&ytPlayer.pauseVideo)try{ytPlayer.pauseVideo()}catch{}
+ v.hidden=false
  if(v.dataset.film!==s.film.key){
- v.onplay=v.onpause=v.onseeked=null
- const key=s.film.key;v.dataset.film=key;v.src='/film/'+key;v.hidden=$('align').hidden=false;$('filmName').textContent=s.film.name
- videoTime=0;v.onloadedmetadata=()=>{
- let save
- const broadcast=()=>{if(v.dataset.remote==='yes'||!v.isConnected||v.seeking)return;clearTimeout(save);save=setTimeout(()=>{if(v.isConnected&&v.dataset.film===key)send('video',{key,time:v.currentTime,playing:!v.paused&&!v.ended})},160)}
- v.onplay=v.onpause=v.onseeked=broadcast
+  v.onplay=v.onpause=v.onseeked=null
+  const key=s.film.key;v.dataset.film=key;v.src=s.film.url||('/film/'+key);tap.hidden=true
+  videoTime=0
+  v.onloadedmetadata=()=>{
+   let save
+   const broadcast=()=>{if(Date.now()<remoteUntil||!v.isConnected||v.seeking)return;clearTimeout(save);save=setTimeout(()=>{if(v.isConnected&&v.dataset.film===key)send('video',{key,time:v.currentTime,playing:!v.paused&&!v.ended,rate:v.playbackRate||1})},150)}
+   v.onplay=v.onpause=v.onseeked=broadcast
+   watch(a)
+  }
+  v.onerror=()=>toast('File expired or unsupported. Try MP4 with AAC audio.')
+  $('align').onclick=()=>{videoTime=0;watch(a)}
+  tap.onclick=()=>{tap.hidden=true;videoTime=0;v.muted=false;watch(a)}
  }
- v.onerror=()=>toast('File expired or unsupported. Try MP4 with AAC audio.')
- $('align').onclick=()=>{videoTime=0;watch(a)}
- }
- if(v.readyState&&z&&z.t!==videoTime){
- const manual=videoTime===0
- videoTime=z.t
- if(z.by===s.me&&!manual)return
- v.dataset.remote='yes'
- let desired=z.time+(z.playing?(s.now-z.t)/1000:0)
- if(Math.abs(v.currentTime-desired)>.35)v.currentTime=Math.min(v.duration,desired)
- if(z.playing)v.play().catch(()=>toast('Tap play to enable sound'));else v.pause()
- clearTimeout(v.release);v.release=setTimeout(()=>v.dataset.remote='no',450)
+ if(v.readyState&&z){
+  const desired=z.time+(z.playing?(s.now-z.t)/1000*(z.rate||1):0)
+  const isNew=z.t!==videoTime,drift=Math.abs(v.currentTime-desired)
+  if(isNew||(z.playing&&drift>0.9&&Date.now()>remoteUntil)){
+   const manual=videoTime===0;videoTime=z.t
+   if(z.by===s.me&&!manual&&drift<=0.9)return
+   remoteUntil=Date.now()+850
+   if(z.rate){v.playbackRate=z.rate;$('speed').value=String(z.rate)}
+   if(drift>0.45&&Number.isFinite(v.duration))v.currentTime=Math.min(v.duration,Math.max(0,desired))
+   if(z.playing)v.play().then(()=>{tap.hidden=true}).catch(()=>{tap.hidden=false;toast('Tap "Tap to Sync & Play"')})
+   else{v.pause();tap.hidden=true}
+  }
  }
 }
-
 function landscape(){
 const c=$('art'),g=c.getContext('2d'),w=c.width,h=c.height
 let seed=777,r=()=>((seed=seed*16807%2147483647)/2147483647)
@@ -888,6 +972,19 @@ body.talking:not(.compact){overflow:hidden}#calls{position:fixed;inset:0;height:
 @media(max-width:650px){#install{font-size:12px;padding:9px}nav{gap:6px}#live .callbar button{flex:1;padding:13px 5px;font-size:14px}#callNote{width:100%;font-size:12px;text-align:center}#reactions{gap:4px}#reactions button{flex:1;width:auto;padding:6px 2px;min-width:30px;font-size:19px}#live #people span{padding:6px 9px;font-size:13px}#calls{padding-left:8px;padding-right:8px}#stage{gap:5px}#calls #tools button{min-width:0;width:clamp(56px,18vw,70px);padding:6px 1px}#stage .face{font-size:48px}#stage .person b{left:7px;bottom:8px}#stage.focused .person:not(.major){height:24%;width:30%}.talking:not(.compact) #chatBtn{right:22px;width:53px;height:53px;padding:11px}.talking:not(.compact) #drawer{bottom:98px;max-height:75dvh;overflow:auto}.callhead{gap:8px}.callhead strong{font-size:14px}#drawer{max-height:76dvh;overflow:auto}#msgs{height:min(40dvh,320px)}dialog{max-height:88dvh}#live #choose{flex:1;min-width:0}}
 @media(max-height:480px) and (orientation:landscape){#calls:not(.mini){flex-direction:row;padding:6px}#calls:not(.mini) .callhead{position:absolute;top:15px;left:18px;z-index:3;width:auto;background:#0006;border-radius:40px;padding-right:12px}#tools{flex-direction:column}#calls:not(.mini) #tools button{height:50px;width:56px;min-width:0}.talking:not(.compact) #chatBtn{bottom:15px;right:102px}#calls #moreTools{right:100px;max-width:240px;bottom:75px}#drawer{max-height:85dvh;overflow:auto}.talking:not(.compact) #drawer{bottom:12px}}
 #stage .person img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;z-index:1;background:#17161c}#stage .person b{z-index:2}#calls #backup,#calls #retry{font-size:12px;min-width:0;padding:6px 9px}#calls.mini #backup{display:none}.callhead{gap:6px}.callhead>div{flex:1}.callhead small{display:block;margin:2px 0 0}#stage:not(.focused)[data-count="3"] .person:first-child{grid-column:span 2}#calls #minimize{flex-shrink:0}#stage .person{isolation:isolate}#stage.focused .major{z-index:0}
+
+#playerBox{position:relative;width:100%;max-width:900px;margin:14px auto;background:#000;border-radius:16px;overflow:hidden;aspect-ratio:16/9}
+#playerBox #movie{width:100%;height:100%;max-height:none;margin:0;object-fit:contain;border-radius:0;display:block}
+#ytWrap,#ytWrap iframe{width:100%;height:100%;border:0;display:block}
+#tapSync{position:absolute;inset:auto auto 18px 50%;transform:translateX(-50%);z-index:5;padding:12px 22px;box-shadow:0 6px 24px #0008}
+#watchCtrls{justify-content:center;margin:10px 0 14px;gap:8px}
+.ytbar{display:flex;gap:8px;max-width:560px;margin:12px auto}
+.ytbar input{flex:1;margin:0;min-width:0}
+.ytbar button{white-space:nowrap}
+#playerBox:fullscreen{border-radius:0;max-width:none;width:100vw;height:100vh;aspect-ratio:auto}
+@media(max-width:730px){#playerBox{max-height:56dvh;border-radius:12px}.ytbar{flex-direction:column}#stage .person video{object-fit:contain!important}}
+@media(max-height:500px) and (orientation:landscape){#playerBox{max-height:82dvh;width:auto;max-width:100%;margin:6px auto}#stage .person video{object-fit:contain!important;width:100%;height:100%}}
+
 </style>
 <header><nav><div class=brand><svg viewBox="0 0 40 40"><path d="M3 34V19a17 17 0 0134 0v15q0 6-6 2l-5-4-6 5-6-5-5 4q-6 4-6-2"/><g fill="var(--bg)"><rect x="12" y="15" width="5" height="9" rx="2.5"/><rect x="23" y="15" width="5" height="9" rx="2.5"/></g></svg>SquadRoom</div><button id=install hidden>Install</button><button id=theme><svg viewBox="0 0 24 24"><path d="M20 15A9 9 0 019 4a9 9 0 1 0 11 11Z"/></svg></button><button id=profile><b id=avatar></b><span id=nick></span></button></nav></header>
 <main id=home><div class=hero id=hero><div class=cover><canvas id=art width=440 height=160></canvas><div class=badge>✦ &nbsp; SquadRoom Originals</div></div><div class=intro><div class=tag>PRIVATE HANGOUT</div><h1>Bring your <br>squad together.</h1><p>Watch, play and chat in your own room.</p><div class=row><button id=create class=primary><svg viewBox="0 0 24 24"><path d="M12 4v16M4 12h16"/></svg>Create room</button><button id=join><svg viewBox="0 0 24 24"><path d="M14 3h6v18h-6M3 12h12m-5-5 5 5-5 5"/></svg>Join room</button></div></div></div>
