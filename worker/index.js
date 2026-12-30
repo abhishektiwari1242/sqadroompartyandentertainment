@@ -35,9 +35,9 @@ async function auth(req,DB,path){
  const token=req.headers.get('cookie')?.match(/(?:^|; *)sr_session=([a-f0-9-]{36})/)?.[1]||''
  const now=Date.now()
  const query=(q,...args)=>DB.prepare(q).bind(...args)
- const profile=await query('SELECT u.email,u.name,u.avatar FROM members u JOIN sessions s ON s.email=u.email WHERE s.token=? AND s.until>?',token,now).first()
+ const profile=await query('SELECT u.email,u.name,u.avatar,u.photo FROM members u JOIN sessions s ON s.email=u.email WHERE s.token=? AND s.until>?',token,now).first()
  if(path==='/me'||path==='/room')return profile||null
- const session=(value,user)=>new Response(JSON.stringify({user}),{headers:{'Content-Type':'application/json','Cache-Control':'no-store','Set-Cookie':'sr_session='+value+'; HttpOnly; Path=/; SameSite=Lax; Max-Age='+(value?604800:0)+(new URL(req.url).protocol==='https:'?'; Secure':'')}})
+ const session=(value,user)=>new Response(JSON.stringify({user}),{headers:{'Content-Type':'application/json','Cache-Control':'no-store',...secH,'Set-Cookie':'sr_session='+value+'; HttpOnly; Path=/; SameSite=Lax; Max-Age='+(value?604800:0)+(new URL(req.url).protocol==='https:'?'; Secure':'')}})
  if(path==='/logout'){await query('DELETE FROM sessions WHERE token=?',token).run();return session('',null)}
  const form=await req.json()
  const email=String(form.email).trim().toLowerCase(),pass=String(form.pass),name=String(form.name||'').trim().slice(0,20),avatar=Number(form.avatar)||0
@@ -46,10 +46,11 @@ async function auth(req,DB,path){
  if(path==='/signup'){
  if(!name||!Number.isInteger(avatar)||avatar<0||avatar>5)return fail('Choose a name and avatar')
  const salt=uid(),hash=await digest(pass,salt)
- if(!(await query('INSERT OR IGNORE INTO members VALUES(?,?,?,?,?,0,0)',email,name,avatar,salt,hash).run()).meta.changes)return fail('Email already used. Try login.')
- user={name,avatar}
+ if(!(await query('INSERT OR IGNORE INTO members(email,name,avatar,salt,hash,attempts,blocked,photo) VALUES(?,?,?,?,?,0,0,?)',email,name,avatar,salt,hash,'').run()).meta.changes)return fail('Email already used. Try login.')
+ user={name,avatar,photo:''}
  }else{
  if(user?.blocked>now)return fail('Try again in 5 minutes.')
+ if(user&&String(user.hash||'').startsWith('google:'))return fail('This email uses Google Sign-In. Tap Continue with Google.')
  const check=await digest(pass,user?.salt||uid())
  if(!user||user.hash!==check){
  if(user)await query('UPDATE members SET attempts=(attempts+1)%5,blocked=CASE WHEN attempts>=4 THEN ? ELSE 0 END WHERE email=?',now+300000,email).run()
@@ -60,7 +61,69 @@ async function auth(req,DB,path){
  const key=uid()
  await query('DELETE FROM sessions WHERE until<? OR token=?',now,token).run()
  await query('INSERT INTO sessions VALUES(?,?,?)',key,email,now+604800000).run()
- return session(key,{email,name:user.name,avatar:user.avatar})
+ return session(key,{email,name:user.name,avatar:user.avatar,photo:user.photo||''})
+}
+
+async function googleAuth(req,DB,env,url,path){
+ const secure=url.protocol==='https:'?'; Secure':''
+ const failRedir=msg=>new Response(null,{status:302,headers:{Location:url.origin+'/?auth_err='+encodeURIComponent(msg),'Cache-Control':'no-store',...secH}})
+ if(!env.GOOGLE_CLIENT_ID||!env.GOOGLE_CLIENT_SECRET)return failRedir('Google Login is not configured yet. Add Client ID & Secret in Cloudflare.')
+ if(!DB)return failRedir('Account storage unavailable.')
+ const redirUri=url.origin+'/auth/google/callback'
+ if(path==='/auth/google'){
+  if(!rateOk(req,'gauth',25,60000))return failRedir('Too many sign-in attempts. Wait a minute.')
+  const st=uid()
+  const g=new URL('https://accounts.google.com/o/oauth2/v2/auth')
+  g.searchParams.set('client_id',env.GOOGLE_CLIENT_ID)
+  g.searchParams.set('redirect_uri',redirUri)
+  g.searchParams.set('response_type','code')
+  g.searchParams.set('scope','openid email profile')
+  g.searchParams.set('state',st)
+  g.searchParams.set('prompt','select_account')
+  const h=new Headers({Location:g.toString(),'Cache-Control':'no-store',...secH})
+  h.append('Set-Cookie','sr_gstate='+st+'; HttpOnly; Path=/; SameSite=Lax; Max-Age=600'+secure)
+  return new Response(null,{status:302,headers:h})
+ }
+ // Callback: /auth/google/callback
+ const err=url.searchParams.get('error')
+ if(err)return failRedir('Google sign-in cancelled.')
+ const code=url.searchParams.get('code')||''
+ const st=url.searchParams.get('state')||''
+ const cookieSt=req.headers.get('cookie')?.match(/(?:^|; *)sr_gstate=([a-f0-9-]{36})/)?.[1]||''
+ if(!code||!st||st!==cookieSt)return failRedir('Sign-in session expired. Please try again.')
+ try{
+  const tokRes=await fetch('https://oauth2.googleapis.com/token',{
+   method:'POST',
+   headers:{'Content-Type':'application/x-www-form-urlencoded'},
+   body:new URLSearchParams({code,client_id:env.GOOGLE_CLIENT_ID,client_secret:env.GOOGLE_CLIENT_SECRET,redirect_uri:redirUri,grant_type:'authorization_code'})
+  })
+  const tok=await tokRes.json()
+  if(!tokRes.ok||!tok.access_token)return failRedir('Google verification failed. Check redirect URL & keys.')
+  const uRes=await fetch('https://openidconnect.googleapis.com/v1/userinfo',{headers:{Authorization:'Bearer '+tok.access_token}})
+  const u=await uRes.json()
+  if(!uRes.ok||!u.email||u.email_verified===false)return failRedir('Verified Google email required.')
+  const email=String(u.email).trim().toLowerCase().slice(0,180)
+  const gName=String(u.given_name||u.name||email.split('@')[0]||'User').trim().slice(0,20)||'User'
+  const photo=typeof u.picture==='string'&&/^https:\/\//.test(u.picture)?u.picture.slice(0,400):''
+  const now=Date.now()
+  let member=await DB.prepare('SELECT email,name,avatar,photo FROM members WHERE email=?').bind(email).first()
+  if(!member){
+   const av=Math.floor(Math.random()*6)
+   await DB.prepare('INSERT INTO members(email,name,avatar,salt,hash,attempts,blocked,photo) VALUES(?,?,?,?,?,0,0,?)').bind(email,gName,av,uid(),'google:'+uid(),photo).run()
+  }else if(photo&&photo!==member.photo){
+   await DB.prepare('UPDATE members SET photo=? WHERE email=?').bind(photo,email).run()
+  }
+  const key=uid()
+  const oldTok=req.headers.get('cookie')?.match(/(?:^|; *)sr_session=([a-f0-9-]{36})/)?.[1]||''
+  await DB.prepare('DELETE FROM sessions WHERE until<? OR token=?').bind(now,oldTok).run()
+  await DB.prepare('INSERT INTO sessions VALUES(?,?,?)').bind(key,email,now+604800000).run()
+  const h=new Headers({Location:url.origin+'/?gwelcome=1','Cache-Control':'no-store',...secH})
+  h.append('Set-Cookie','sr_session='+key+'; HttpOnly; Path=/; SameSite=Lax; Max-Age=604800'+secure)
+  h.append('Set-Cookie','sr_gstate=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0'+secure)
+  return new Response(null,{status:302,headers:h})
+ }catch{
+  return failRedir('Google sign-in failed. Please try again.')
+ }
 }
 
 let b2Cache=null
@@ -172,9 +235,11 @@ export default {async fetch(req,env){const DB=env.DB,BUCKET=env.BUCKET||(env.B2_
   }catch{return json({rooms:[]})}
  }
  if(!ready){
- for(const schema of ['callbuf(k TEXT PRIMARY KEY,payload TEXT,expires INTEGER)','lounges (code TEXT PRIMARY KEY, state TEXT, rev INTEGER, expires INTEGER)','members (email TEXT PRIMARY KEY,name TEXT,avatar INTEGER,salt TEXT,hash TEXT,attempts INTEGER,blocked INTEGER)','sessions(token TEXT PRIMARY KEY,email TEXT,until INTEGER)','films(key TEXT PRIMARY KEY,room TEXT,owner TEXT,size INTEGER,mime TEXT,parts INTEGER,expires INTEGER)'])await DB.prepare('CREATE TABLE IF NOT EXISTS '+schema).bind().run()
+ for(const schema of ['callbuf(k TEXT PRIMARY KEY,payload TEXT,expires INTEGER)','lounges (code TEXT PRIMARY KEY, state TEXT, rev INTEGER, expires INTEGER)','members (email TEXT PRIMARY KEY,name TEXT,avatar INTEGER,salt TEXT,hash TEXT,attempts INTEGER,blocked INTEGER,photo TEXT)','sessions(token TEXT PRIMARY KEY,email TEXT,until INTEGER)','films(key TEXT PRIMARY KEY,room TEXT,owner TEXT,size INTEGER,mime TEXT,parts INTEGER,expires INTEGER)'])await DB.prepare('CREATE TABLE IF NOT EXISTS '+schema).bind().run()
+ try{await DB.prepare('ALTER TABLE members ADD COLUMN photo TEXT').bind().run()}catch{}
  ready=true
  }
+ if((path==='/auth/google'||path==='/auth/google/callback')&&req.method==='GET')return googleAuth(req,DB,env,url,path)
  if(/^\/(part|film)\//.test(path))return media(req,DB,BUCKET,url)
  if(req.method!=='POST'||req.headers.get('content-type')!=='application/json')return fail('Invalid request')
  if(['/signup','/login','/logout','/me'].includes(path)){if(['/signup','/login'].includes(path)&&!rateOk(req,'auth',20,60000))return fail('Too many attempts. Wait a minute.',429);let result=await auth(req,DB,path);return path==='/me'?json({user:result}):result}
@@ -374,7 +439,17 @@ let account=null,lastChat='',chatOpen=false
 let name=localStorage.getItem('nick')||'Guest'
 const faces=['🐼','🦊','🐧','🐨','🐯','🐸']
 function face(p){return faces[p?.avatar]||p?.name?.[0]?.toUpperCase()||'G'}
-function profile(){$('nick').textContent=name;$('avatar').textContent=face(account||{name});$('name').value=name;$('name').readOnly=!!account}
+function avatarHtml(p,cls='avImg'){
+ if(p?.photo)return '<img class='+cls+' src="'+esc(p.photo)+'" referrerpolicy=no-referrer alt="" onerror="this.remove()">'
+ return esc(face(p))
+}
+function profile(){
+ $('nick').textContent=name
+ const av=$('avatar')
+ if(account?.photo)av.innerHTML=avatarHtml(account)
+ else av.textContent=face(account||{name})
+ $('name').value=name;$('name').readOnly=!!account
+}
 
 profile()
 // XP, Level & Daily Streak Engine
@@ -489,12 +564,16 @@ async function authAPI(path,data={}){
  name=account?.name||'Guest';profile()
 }
 let avatar=0
+const gSvg='<svg class=gico viewBox="0 0 24 24" aria-hidden="true"><path fill="#4285F4" d="M23.49 12.27c0-.79-.07-1.54-.2-2.27H12v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"/><path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96H1.29v3.09C3.26 21.3 7.31 24 12 24z"/><path fill="#FBBC05" d="M5.27 14.29A7.12 7.12 0 0 1 4.89 12c0-.79.14-1.56.38-2.29V6.62H1.29A11.99 11.99 0 0 0 0 12c0 1.94.46 3.77 1.29 5.38l3.98-3.09z"/><path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"/></svg>'
 function accountSheet(page='login'){
  const reg=page==='signup',a=$('authContent')
- const st=getStats(),xpCard='<div class=xpBox><div class=xpTop><b>⭐ Level '+st.lv+'</b><span>🔥 '+st.streak+' Day Streak · '+st.xp+' XP</span></div><div class=xpTrack><div class=xpFill style=width:'+st.prog+'%></div></div></div>';a.innerHTML=account?'<div class=bigFace>'+face(account)+'</div><h2>'+esc(account.name)+'</h2><p>'+esc(account.email)+'</p>'+xpCard+'<button id=logout>Log out</button>':xpCard+
- '<h2>'+(reg?'Create account':'Welcome back')+'</h2><p>'+(reg?'Pick a name and avatar. Use a new password.':'Log in to use your saved name and avatar.')+'</p><form id=credentials>'+(reg?'<div id=faces>'+faces.map((v,i)=>'<button type=button data-avatar="'+i+'">'+v+'</button>').join('')+'</div><label>Display name<input name=name maxlength=20 required></label>':'')+'<label>Email<input type=email name=email autocomplete=email maxlength=180 required></label><label>Password<input type=password minlength=8 maxlength=128 name=pass placeholder="At least 8 characters" autocomplete="'+(reg?'new':'current')+'-password" required></label><p id=authError></p><button class=primary>'+(reg?'Sign up':'Log in')+'</button></form><button id=switch>'+(reg?'Already registered? Log in':'Create account')+'</button>'
+ const st=getStats(),xpCard='<div class=xpBox><div class=xpTop><b>⭐ Level '+st.lv+'</b><span>🔥 '+st.streak+' Day Streak · '+st.xp+' XP</span></div><div class=xpTrack><div class=xpFill style=width:'+st.prog+'%></div></div></div>'
+ const bigAv=account?.photo?'<img class=bigAvImg src="'+esc(account.photo)+'" referrerpolicy=no-referrer alt="">':esc(face(account))
+ a.innerHTML=account?'<div class=bigFace>'+bigAv+'</div><h2>'+esc(account.name)+'</h2><p>'+esc(account.email)+'</p>'+xpCard+'<button id=logout>Log out</button>':xpCard+
+ '<h2>'+(reg?'Create account':'Welcome back')+'</h2><p>'+(reg?'Sign up in one tap with Google or email.':'Log in to sync your name, avatar & progress.')+'</p><button type=button id=googleBtn class=googleBtn>'+gSvg+'<span>Continue with Google</span></button><div class=authOr><span>or with email</span></div><form id=credentials>'+(reg?'<div id=faces>'+faces.map((v,i)=>'<button type=button data-avatar="'+i+'">'+v+'</button>').join('')+'</div><label>Display name<input name=name maxlength=20 required></label>':'')+'<label>Email<input type=email name=email autocomplete=email maxlength=180 required></label><label>Password<input type=password minlength=8 maxlength=128 name=pass placeholder="At least 8 characters" autocomplete="'+(reg?'new':'current')+'-password" required></label><p id=authError></p><button class=primary>'+(reg?'Sign up':'Log in')+'</button></form><button id=switch>'+(reg?'Already registered? Log in':'Create account')+'</button>'
  if(!$('auth').open)$('auth').showModal()
  if(account)return on('logout',async()=>{try{await authAPI('logout');$('auth').close();localStorage.removeItem('nick');toast('Logged out')}catch{toast('Logout failed')}})
+ on('googleBtn',()=>{const b=$('googleBtn');b.disabled=true;b.lastElementChild.textContent='Opening Google…';location.href='/auth/google'})
  on('switch',()=>accountSheet(reg?'login':'signup'))
  if(reg){
  const buttons=[...$('faces').children]
@@ -507,7 +586,13 @@ function accountSheet(page='login'){
  }
 }
 on('authClose',()=>$('auth').close())
-authAPI('me').then(()=>{if(!account){name=localStorage.getItem('nick')||'Guest';profile()}}).catch(()=>toast('Guest mode'))
+authAPI('me').then(()=>{
+ if(!account){name=localStorage.getItem('nick')||'Guest';profile()}
+ else{localStorage.setItem('nick',account.name)}
+ const qp=new URLSearchParams(location.search)
+ if(qp.get('gwelcome')){toast('Welcome, '+name+'! Signed in with Google');history.replaceState(null,'',location.pathname+location.hash)}
+ else if(qp.get('auth_err')){toast(qp.get('auth_err'));history.replaceState(null,'',location.pathname+location.hash)}
+}).catch(()=>toast('Guest mode'))
 function chatToggle(){chatOpen=!chatOpen;$('drawer').hidden=!chatOpen;$('dot').hidden=true;if(chatOpen){$('msgs').scrollTop=$('msgs').scrollHeight;$('msg').focus()}}
 on('hideChat',chatToggle);on('chatBtn',chatToggle)
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&chatOpen)chatToggle()})
@@ -2130,6 +2215,26 @@ body.dark button{
 dialog.imgLightbox{padding:10px!important;width:min(92vw,680px)!important;background:rgba(10,12,16,.88)!important;border:1px solid rgba(255,255,255,.16)!important}
 #imgModalPic{display:block;width:100%;max-height:80dvh;object-fit:contain;border-radius:16px}
 #imgModalClose{position:absolute;top:14px;right:14px;width:36px;height:36px;min-height:36px!important;padding:0!important;border-radius:50%!important;font-size:20px!important;background:rgba(0,0,0,.65)!important;color:#fff!important;z-index:2}
+
+
+/* === v13 GOOGLE LOGIN & PROFILE PHOTO STYLING === */
+.googleBtn{
+ width:100%;display:flex!important;align-items:center;justify-content:center;gap:10px;
+ padding:13px 16px!important;border-radius:16px!important;font-size:15px!important;font-weight:650!important;
+ background:#fff!important;color:#1f1f1f!important;border:1px solid rgba(0,0,0,.14)!important;
+ box-shadow:0 2px 8px rgba(0,0,0,.08)!important;margin:8px 0 4px!important;
+}
+body.dark .googleBtn{
+ background:#ffffff!important;color:#14151a!important;border-color:rgba(255,255,255,.22)!important;
+ box-shadow:0 4px 14px rgba(0,0,0,.35)!important;
+}
+.googleBtn:hover:not(:disabled){background:#f7f8fa!important}
+.gico{width:20px!important;height:20px!important;stroke:none!important;flex:none}
+.authOr{display:flex;align-items:center;gap:10px;margin:14px 0 4px;color:var(--sub);font-size:12px}
+.authOr:before,.authOr:after{content:'';flex:1;height:1px;background:var(--line)}
+#avatar{overflow:hidden;padding:0}
+.avImg{width:100%;height:100%;object-fit:cover;display:block;border-radius:50%}
+.bigAvImg{width:74px;height:74px;border-radius:50%;object-fit:cover;display:block;margin:0 auto 8px;border:2px solid var(--line);box-shadow:0 6px 20px rgba(0,0,0,.18)}
 
 </style>
 <header><nav><div class=brand><svg viewBox="0 0 40 40"><path d="M3 34V19a17 17 0 0134 0v15q0 6-6 2l-5-4-6 5-6-5-5 4q-6 4-6-2"/><g fill="var(--bg)"><rect x="12" y="15" width="5" height="9" rx="2.5"/><rect x="23" y="15" width="5" height="9" rx="2.5"/></g></svg>SquadRoom</div><button id=install hidden>Install</button><button id=theme><svg viewBox="0 0 24 24"><path d="M20 15A9 9 0 019 4a9 9 0 1 0 11 11Z"/></svg></button><button id=profile><b id=avatar></b><span id=nick></span><small id=xpPill></small></button></nav></header>
