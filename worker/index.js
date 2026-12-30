@@ -196,79 +196,7 @@ async function googleAuth(req,DB,env,url,path){
 }
 
 function legalPage(title,bodyHtml){
- return new Response('<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>'+title+' · SquadRoom</title><style>body{margin:0;background:#0b0c10;color:#f4f5f7;font:16px/1.65 Inter,-apple-system,BlinkMacSystemFont,sans-serif;padding:32px 18px}main{max-width:720px;margin:auto;background:#13151b;border:1px solid rgba(255,255,255,.1);border-radius:24px;padding:28px 24px}h1{margin-top:0;font-size:28px}h2{margin-top:22px;font-size:18px;color:#7cc4ff}p,li{color:#c5c9d6}a{color:#0A84FF;text-decoration:none}.back{display:inline-block;margin-bottom:18px;font-weight:600}
-/* === v14 CUSTOM DP EVERYWHERE, PRO UPI QR, REFERRALS & OWNER ADMIN === */
-.proTag{display:inline-block;margin-left:5px;padding:2px 6px;border-radius:8px;font-size:10px;font-weight:800;letter-spacing:.4px;background:linear-gradient(135deg,#f59e0b,#eab308);color:#111;vertical-align:middle}
-.dpWrap{text-align:center;margin-bottom:8px}
-.dpBtns{display:flex;justify-content:center;gap:8px;margin-top:8px}
-.dpBtns button{padding:7px 13px!important;min-height:34px!important;font-size:12.5px!important;border-radius:16px!important}
-.nameRow{display:flex;align-items:center;justify-content:center;gap:6px;margin-top:4px}
-.nameRow h2{margin:0;font-size:22px}
-.tinyBtn{padding:4px 8px!important;min-height:28px!important;font-size:13px!important;border-radius:10px!important}
-.miniAv{width:22px;height:22px;border-radius:50%;object-fit:cover;display:inline-grid;place-content:center;flex:none;font-size:13px;vertical-align:middle}
-.chatAv{width:20px;height:20px;border-radius:50%;object-fit:cover;display:inline-grid;place-content:center;flex:none;font-size:12px}
-.mSender{display:inline-flex;align-items:center;gap:6px}
-.pchip{display:inline-flex!important;align-items:center;gap:6px}
-.qUser{display:inline-flex;align-items:center;gap:7px}
-.seatAvImg{width:46px;height:46px;border-radius:50%;object-fit:cover;display:block;border:1.5px solid var(--line)}
-.sAv{display:grid;place-content:center;min-height:46px}
-.callDp{width:clamp(74px,16vw,120px);height:clamp(74px,16vw,120px);border-radius:50%;object-fit:cover;border:2.5px solid rgba(255,255,255,.28);box-shadow:0 8px 28px rgba(0,0,0,.45)}
-#stage.focused .person:not(.major) .callDp,#calls.mini #stage .callDp{width:46px;height:46px;border-width:1.5px}
-#caller{display:inline-flex;align-items:center;justify-content:center;gap:8px}
-.proCard{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px 14px;border-radius:18px;margin:10px 0;text-align:left;background:linear-gradient(135deg,rgba(245,158,11,.14),rgba(10,132,255,.12));border:1px solid rgba(245,158,11,.35)}
-.proCard.active{background:linear-gradient(135deg,rgba(34,197,94,.16),rgba(10,132,255,.12));border-color:rgba(34,197,94,.4)}
-.proCard b{display:block;font-size:14px}
-.proCard small{display:block;font-size:11.5px;margin-top:2px}
-.proCard button{padding:8px 14px!important;min-height:36px!important;font-size:13px!important;flex:none}
-.refBox{margin:10px 0;padding:12px 14px;border-radius:18px;background:var(--soft);border:1px solid var(--line);text-align:left}
-.refRow{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:10px}
-.refRow code{font-size:14px;font-weight:700;letter-spacing:1.2px;padding:6px 10px;border-radius:10px;background:var(--bg);border:1px solid var(--line)}
-.refRow button{padding:7px 12px!important;min-height:34px!important;font-size:12.5px!important}
-.adminOpenBtn{width:100%;margin-top:8px;background:linear-gradient(135deg,#f59e0b,#d97706)!important;color:#111!important;font-weight:750!important;border:0!important}
-.floatClose{float:right;padding:4px 11px!important;min-height:34px!important;font-size:20px!important}
-.proPerks{list-style:none;padding:0;margin:0 0 14px;display:grid;gap:6px;text-align:left;font-size:13.5px}
-.planRow{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:14px}
-.planBtn{display:flex;flex-direction:column;align-items:flex-start;gap:2px;padding:12px 14px!important;border-radius:18px!important;text-align:left;background:var(--soft)!important;border:1.5px solid var(--line)!important}
-.planBtn.active{border-color:var(--accent)!important;background:var(--accent-soft)!important}
-.planBtn span{font-size:22px;font-weight:800;margin:2px 0}
-.planBtn small{font-size:11px;opacity:.78}
-.upiBox{padding:14px;border-radius:20px;background:var(--soft);border:1px solid var(--line);text-align:left}
-.upiTop{display:flex;gap:14px;align-items:center;flex-wrap:wrap}
-#upiQr{border-radius:14px;background:#fff;padding:4px;border:1px solid var(--line);width:144px;height:144px;flex:none}
-.upiMeta{flex:1;min-width:170px;display:flex;flex-direction:column;gap:6px}
-.upiMeta b{font-size:14.5px}
-.upiMeta small{font-size:12px}
-.upiBtns{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}
-.upiPayLink{display:inline-flex;align-items:center;justify-content:center;padding:9px 14px;border-radius:16px;font-size:13px;font-weight:700;text-decoration:none}
-.upiBtns button{padding:8px 12px!important;min-height:36px!important;font-size:12.5px!important}
-.upiCode{font-size:12px;opacity:.8;word-break:break-all}
-.utrForm{margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}
-.utrForm label{margin-top:0;font-size:13px;font-weight:600;color:var(--ink)}
-.payHist{margin-top:14px;text-align:left}
-.payHist h4{margin:0 0 8px;font-size:13.5px}
-.payRow{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;border-radius:12px;background:var(--soft);margin-bottom:6px;font-size:12.5px}
-.pstat{padding:3px 8px;border-radius:10px;font-size:11px;font-weight:700;text-transform:uppercase}
-.pstat.pending{background:rgba(245,158,11,.2);color:#f59e0b}
-.pstat.approved{background:rgba(34,197,94,.2);color:#22c55e}
-.pstat.rejected{background:rgba(239,68,68,.2);color:#ef4444}
-.admStats{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:12px 0}
-.admStats div{padding:10px 6px;border-radius:14px;background:var(--soft);border:1px solid var(--line);text-align:center}
-.admStats b{display:block;font-size:18px}
-.admStats small{font-size:11px}
-.admRow{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;border-radius:14px;background:var(--soft);border:1px solid var(--line);margin-bottom:8px;text-align:left}
-.admRow b{display:block;font-size:13.5px}
-.admRow small{display:block;font-size:11.5px;margin-top:2px;word-break:break-all}
-.admActs{display:flex;gap:6px;flex:none}
-.admActs button{padding:7px 11px!important;min-height:34px!important;font-size:12px!important}
-.grantForm{margin-top:14px;padding:12px;border-radius:16px;background:var(--soft);border:1px solid var(--line);text-align:left}
-.grantForm h4{margin:0 0 8px;font-size:13.5px}
-.grantForm input{margin-top:0}
-.hintLink{margin-top:6px;padding:4px 8px!important;min-height:28px!important;font-size:12px!important;background:transparent!important;border:0!important;box-shadow:none!important;color:var(--accent)!important}
-.legalFoot{margin-top:42px;text-align:center;font-size:12.5px;color:var(--sub);opacity:.8}
-.legalFoot a{color:var(--sub);text-decoration:none;padding:4px 6px}
-.legalFoot a:hover{color:var(--ink)}
-
-</style><main><a class=back href=/>← Back to SquadRoom</a><h1>'+title+'</h1>'+bodyHtml+'</main></html>',{headers:{'content-type':'text/html;charset=utf-8','Cache-Control':'public, max-age=3600',...secH}})
+ return new Response('<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>'+title+' · SquadRoom</title><style>body{margin:0;background:#0b0c10;color:#f4f5f7;font:16px/1.65 Inter,-apple-system,BlinkMacSystemFont,sans-serif;padding:32px 18px}main{max-width:720px;margin:auto;background:#13151b;border:1px solid rgba(255,255,255,.1);border-radius:24px;padding:28px 24px}h1{margin-top:0;font-size:28px}h2{margin-top:22px;font-size:18px;color:#7cc4ff}p,li{color:#c5c9d6}a{color:#0A84FF;text-decoration:none}.back{display:inline-block;margin-bottom:18px;font-weight:600}</style><main><a class=back href=/>← Back to SquadRoom</a><h1>'+title+'</h1>'+bodyHtml+'</main></html>',{headers:{'content-type':'text/html;charset=utf-8','Cache-Control':'public, max-age=3600',...secH}})
 }
 
 let b2Cache=null
@@ -2733,6 +2661,78 @@ body.dark .googleBtn{
 #avatar{overflow:hidden;padding:0}
 .avImg{width:100%;height:100%;object-fit:cover;display:block;border-radius:50%}
 .bigAvImg{width:74px;height:74px;border-radius:50%;object-fit:cover;display:block;margin:0 auto 8px;border:2px solid var(--line);box-shadow:0 6px 20px rgba(0,0,0,.18)}
+
+
+/* === v14 CUSTOM DP EVERYWHERE, PRO UPI QR, REFERRALS & OWNER ADMIN === */
+.proTag{display:inline-block;margin-left:5px;padding:2px 6px;border-radius:8px;font-size:10px;font-weight:800;letter-spacing:.4px;background:linear-gradient(135deg,#f59e0b,#eab308);color:#111;vertical-align:middle}
+.dpWrap{text-align:center;margin-bottom:8px}
+.dpBtns{display:flex;justify-content:center;gap:8px;margin-top:8px}
+.dpBtns button{padding:7px 13px!important;min-height:34px!important;font-size:12.5px!important;border-radius:16px!important}
+.nameRow{display:flex;align-items:center;justify-content:center;gap:6px;margin-top:4px}
+.nameRow h2{margin:0;font-size:22px}
+.tinyBtn{padding:4px 8px!important;min-height:28px!important;font-size:13px!important;border-radius:10px!important}
+.miniAv{width:22px;height:22px;border-radius:50%;object-fit:cover;display:inline-grid;place-content:center;flex:none;font-size:13px;vertical-align:middle}
+.chatAv{width:20px;height:20px;border-radius:50%;object-fit:cover;display:inline-grid;place-content:center;flex:none;font-size:12px}
+.mSender{display:inline-flex;align-items:center;gap:6px}
+.pchip{display:inline-flex!important;align-items:center;gap:6px}
+.qUser{display:inline-flex;align-items:center;gap:7px}
+.seatAvImg{width:46px;height:46px;border-radius:50%;object-fit:cover;display:block;border:1.5px solid var(--line)}
+.sAv{display:grid;place-content:center;min-height:46px}
+.callDp{width:clamp(74px,16vw,120px);height:clamp(74px,16vw,120px);border-radius:50%;object-fit:cover;border:2.5px solid rgba(255,255,255,.28);box-shadow:0 8px 28px rgba(0,0,0,.45)}
+#stage.focused .person:not(.major) .callDp,#calls.mini #stage .callDp{width:46px;height:46px;border-width:1.5px}
+#caller{display:inline-flex;align-items:center;justify-content:center;gap:8px}
+.proCard{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px 14px;border-radius:18px;margin:10px 0;text-align:left;background:linear-gradient(135deg,rgba(245,158,11,.14),rgba(10,132,255,.12));border:1px solid rgba(245,158,11,.35)}
+.proCard.active{background:linear-gradient(135deg,rgba(34,197,94,.16),rgba(10,132,255,.12));border-color:rgba(34,197,94,.4)}
+.proCard b{display:block;font-size:14px}
+.proCard small{display:block;font-size:11.5px;margin-top:2px}
+.proCard button{padding:8px 14px!important;min-height:36px!important;font-size:13px!important;flex:none}
+.refBox{margin:10px 0;padding:12px 14px;border-radius:18px;background:var(--soft);border:1px solid var(--line);text-align:left}
+.refRow{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:10px}
+.refRow code{font-size:14px;font-weight:700;letter-spacing:1.2px;padding:6px 10px;border-radius:10px;background:var(--bg);border:1px solid var(--line)}
+.refRow button{padding:7px 12px!important;min-height:34px!important;font-size:12.5px!important}
+.adminOpenBtn{width:100%;margin-top:8px;background:linear-gradient(135deg,#f59e0b,#d97706)!important;color:#111!important;font-weight:750!important;border:0!important}
+.floatClose{float:right;padding:4px 11px!important;min-height:34px!important;font-size:20px!important}
+.proPerks{list-style:none;padding:0;margin:0 0 14px;display:grid;gap:6px;text-align:left;font-size:13.5px}
+.planRow{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:14px}
+.planBtn{display:flex;flex-direction:column;align-items:flex-start;gap:2px;padding:12px 14px!important;border-radius:18px!important;text-align:left;background:var(--soft)!important;border:1.5px solid var(--line)!important}
+.planBtn.active{border-color:var(--accent)!important;background:var(--accent-soft)!important}
+.planBtn span{font-size:22px;font-weight:800;margin:2px 0}
+.planBtn small{font-size:11px;opacity:.78}
+.upiBox{padding:14px;border-radius:20px;background:var(--soft);border:1px solid var(--line);text-align:left}
+.upiTop{display:flex;gap:14px;align-items:center;flex-wrap:wrap}
+#upiQr{border-radius:14px;background:#fff;padding:4px;border:1px solid var(--line);width:144px;height:144px;flex:none}
+.upiMeta{flex:1;min-width:170px;display:flex;flex-direction:column;gap:6px}
+.upiMeta b{font-size:14.5px}
+.upiMeta small{font-size:12px}
+.upiBtns{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}
+.upiPayLink{display:inline-flex;align-items:center;justify-content:center;padding:9px 14px;border-radius:16px;font-size:13px;font-weight:700;text-decoration:none}
+.upiBtns button{padding:8px 12px!important;min-height:36px!important;font-size:12.5px!important}
+.upiCode{font-size:12px;opacity:.8;word-break:break-all}
+.utrForm{margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}
+.utrForm label{margin-top:0;font-size:13px;font-weight:600;color:var(--ink)}
+.payHist{margin-top:14px;text-align:left}
+.payHist h4{margin:0 0 8px;font-size:13.5px}
+.payRow{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;border-radius:12px;background:var(--soft);margin-bottom:6px;font-size:12.5px}
+.pstat{padding:3px 8px;border-radius:10px;font-size:11px;font-weight:700;text-transform:uppercase}
+.pstat.pending{background:rgba(245,158,11,.2);color:#f59e0b}
+.pstat.approved{background:rgba(34,197,94,.2);color:#22c55e}
+.pstat.rejected{background:rgba(239,68,68,.2);color:#ef4444}
+.admStats{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:12px 0}
+.admStats div{padding:10px 6px;border-radius:14px;background:var(--soft);border:1px solid var(--line);text-align:center}
+.admStats b{display:block;font-size:18px}
+.admStats small{font-size:11px}
+.admRow{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;border-radius:14px;background:var(--soft);border:1px solid var(--line);margin-bottom:8px;text-align:left}
+.admRow b{display:block;font-size:13.5px}
+.admRow small{display:block;font-size:11.5px;margin-top:2px;word-break:break-all}
+.admActs{display:flex;gap:6px;flex:none}
+.admActs button{padding:7px 11px!important;min-height:34px!important;font-size:12px!important}
+.grantForm{margin-top:14px;padding:12px;border-radius:16px;background:var(--soft);border:1px solid var(--line);text-align:left}
+.grantForm h4{margin:0 0 8px;font-size:13.5px}
+.grantForm input{margin-top:0}
+.hintLink{margin-top:6px;padding:4px 8px!important;min-height:28px!important;font-size:12px!important;background:transparent!important;border:0!important;box-shadow:none!important;color:var(--accent)!important}
+.legalFoot{margin-top:42px;text-align:center;font-size:12.5px;color:var(--sub);opacity:.8}
+.legalFoot a{color:var(--sub);text-decoration:none;padding:4px 6px}
+.legalFoot a:hover{color:var(--ink)}
 
 </style>
 <header><nav><div class=brand><svg viewBox="0 0 40 40"><path d="M3 34V19a17 17 0 0134 0v15q0 6-6 2l-5-4-6 5-6-5-5 4q-6 4-6-2"/><g fill="var(--bg)"><rect x="12" y="15" width="5" height="9" rx="2.5"/><rect x="23" y="15" width="5" height="9" rx="2.5"/></g></svg>SquadRoom</div><button id=install hidden>Install</button><button id=theme><svg viewBox="0 0 24 24"><path d="M20 15A9 9 0 019 4a9 9 0 1 0 11 11Z"/></svg></button><button id=profile><b id=avatar></b><span id=nick></span><small id=xpPill></small></button></nav></header>
