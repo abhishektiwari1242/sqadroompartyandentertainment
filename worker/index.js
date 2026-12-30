@@ -1335,11 +1335,14 @@ on('hideCamsBtn',()=>{
 window.addEventListener('orientationchange',()=>{if(calls.classList.contains('screenMode'))touchHud(true)})
 let lastTileTap=0,camMovedAt=0
 function clampFreeCams(){
+ if(calls.hidden||calls.classList.contains('mini')||calls.classList.contains('noCams'))return
+ const vw=window.innerWidth,vh=window.innerHeight
  for(const el of stage.querySelectorAll('.person.freeCam')){
   const r=el.getBoundingClientRect()
-  const w=Math.min(r.width,window.innerWidth-24),h=Math.min(r.height,window.innerHeight-24)
-  const x=Math.min(Math.max(8,r.left),Math.max(8,window.innerWidth-w-8))
-  const y=Math.min(Math.max(8,r.top),Math.max(8,window.innerHeight-h-8))
+  if(r.width<20||r.height<20)continue
+  const w=Math.min(Math.max(84,r.width),vw-16),h=Math.min(Math.max(64,r.height),vh-16)
+  const x=Math.min(Math.max(8,r.left),Math.max(8,vw-w-8))
+  const y=Math.min(Math.max(8,r.top),Math.max(8,vh-h-8))
   el.style.left=x+'px';el.style.top=y+'px';el.style.width=w+'px';el.style.height=h+'px'
  }
 }
@@ -1351,38 +1354,50 @@ function clampFreeCams(){
   const tile=e.target.closest('.person:not(.major)')
   if(!tile)return
   const r=tile.getBoundingClientRect()
+  if(r.width<20||r.height<20)return
   if(e.target.closest('.camResz')){
    e.stopPropagation();e.preventDefault()
-   tile.classList.add('freeCam')
    tile.style.left=r.left+'px';tile.style.top=r.top+'px';tile.style.width=r.width+'px';tile.style.height=r.height+'px'
+   tile.classList.add('freeCam')
    resz={tile,id:e.pointerId,x:e.clientX,y:e.clientY,w:r.width,h:r.height}
-   stage.setPointerCapture(e.pointerId);return
+   try{stage.setPointerCapture(e.pointerId)}catch{}
+   return
   }
   drag={tile,id:e.pointerId,sx:e.clientX,sy:e.clientY,dx:e.clientX-r.left,dy:e.clientY-r.top,w:r.width,h:r.height,moved:false}
-  stage.setPointerCapture(e.pointerId)
+  try{stage.setPointerCapture(e.pointerId)}catch{}
  })
  stage.addEventListener('pointermove',e=>{
   if(resz&&e.pointerId===resz.id){
-   const nw=Math.min(Math.max(84,resz.w+(e.clientX-resz.x)),Math.min(300,window.innerWidth-20))
-   const nh=Math.min(Math.max(64,resz.h+(e.clientY-resz.y)),Math.min(320,window.innerHeight-20))
+   e.preventDefault()
+   const vw=window.innerWidth,vh=window.innerHeight
+   const nw=Math.min(Math.max(84,resz.w+(e.clientX-resz.x)),Math.min(300,vw-20))
+   const nh=Math.min(Math.max(64,resz.h+(e.clientY-resz.y)),Math.min(320,vh-20))
    resz.tile.style.width=nw+'px';resz.tile.style.height=nh+'px'
    camMovedAt=Date.now();clampFreeCams();return
   }
   if(drag&&e.pointerId===drag.id){
    if(!drag.moved&&Math.hypot(e.clientX-drag.sx,e.clientY-drag.sy)<6)return
+   e.preventDefault()
+   const vw=window.innerWidth,vh=window.innerHeight
+   const x=Math.min(Math.max(8,e.clientX-drag.dx),Math.max(8,vw-drag.w-8))
+   const y=Math.min(Math.max(8,e.clientY-drag.dy),Math.max(8,vh-drag.h-8))
    if(!drag.moved){
-    drag.moved=true;drag.tile.classList.add('freeCam','dragging')
+    drag.moved=true
     drag.tile.style.width=drag.w+'px';drag.tile.style.height=drag.h+'px'
+    drag.tile.style.left=x+'px';drag.tile.style.top=y+'px'
+    drag.tile.classList.add('freeCam','dragging')
+   }else{
+    drag.tile.style.left=x+'px';drag.tile.style.top=y+'px'
    }
-   const x=Math.min(Math.max(8,e.clientX-drag.dx),Math.max(8,window.innerWidth-drag.w-8))
-   const y=Math.min(Math.max(8,e.clientY-drag.dy),Math.max(8,window.innerHeight-drag.h-8))
-   drag.tile.style.left=x+'px';drag.tile.style.top=y+'px'
    camMovedAt=Date.now()
   }
  })
  const endPtr=e=>{
-  if(drag&&(!e||drag.id===e.pointerId)){drag.tile.classList.remove('dragging');drag=null}
-  if(resz&&(!e||resz.id===e.pointerId)){resz=null}
+  if(drag&&(!e||drag.id===e.pointerId)){
+   if(drag.moved)camMovedAt=Date.now()
+   drag.tile.classList.remove('dragging');drag=null
+  }
+  if(resz&&(!e||resz.id===e.pointerId)){camMovedAt=Date.now();resz=null}
  }
  stage.addEventListener('pointerup',endPtr)
  stage.addEventListener('pointercancel',endPtr)
@@ -1982,9 +1997,11 @@ dialog.bsheet{margin:auto auto 0 auto!important;width:min(540px,100%)!important;
  flex-direction:column;align-items:flex-end;justify-content:flex-start;
  padding:calc(62px + env(safe-area-inset-top)) 12px 92px 12px!important;gap:8px!important;
 }
+#calls.screenMode:not(.mini) #stage.focused .person:not(.major):not(.freeCam){
+ position:relative!important;top:auto!important;left:auto!important;right:auto!important;bottom:auto!important;
+ width:clamp(88px,22vw,144px);height:clamp(66px,14vh,104px);
+}
 #calls.screenMode:not(.mini) #stage.focused .person:not(.major){
- position:relative!important;top:auto!important;right:auto!important;bottom:auto!important;
- width:clamp(88px,22vw,144px)!important;height:clamp(66px,14vh,104px)!important;
  flex:0 0 auto;border-radius:16px!important;border:1.5px solid rgba(255,255,255,.28)!important;
  box-shadow:0 8px 24px rgba(0,0,0,.55)!important;z-index:44;transition:opacity .3s ease;
 }
@@ -2002,7 +2019,7 @@ dialog.bsheet{margin:auto auto 0 auto!important;width:min(540px,100%)!important;
   flex-direction:row!important;align-items:flex-end!important;justify-content:flex-end!important;
   padding:12px 14px 72px 14px!important;gap:8px!important;
  }
- #calls.screenMode:not(.mini) #stage.focused .person:not(.major){width:124px!important;height:80px!important}
+ #calls.screenMode:not(.mini) #stage.focused .person:not(.major):not(.freeCam){width:124px;height:80px}
 }
 
 /* Floating Chat Button & Drawer above Fullscreen Call */
@@ -2077,8 +2094,9 @@ body.dark button{
 #calls:not(.mini) #stage.focused .person:not(.major){
  touch-action:none;cursor:grab;user-select:none;
 }
-#calls:not(.mini) #stage.focused .person.freeCam{
- position:fixed!important;right:auto!important;bottom:auto!important;margin:0!important;
+#calls:not(.mini) #stage.focused .person:not(.major).freeCam,
+#calls.screenMode:not(.mini) #stage.focused .person:not(.major).freeCam{
+ position:fixed!important;right:auto!important;bottom:auto!important;margin:0!important;max-height:none!important;
  z-index:45!important;box-shadow:0 14px 38px rgba(0,0,0,.62)!important;
 }
 #calls:not(.mini) #stage.focused .person.dragging{
