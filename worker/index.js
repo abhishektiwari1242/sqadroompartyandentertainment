@@ -219,7 +219,8 @@ export default {async fetch(req,env){const DB=env.DB,BUCKET=env.BUCKET||(env.B2_
  }
  if(op==='sync'||op==='join'&&existing){
  const {signals,banned,people,...rest}=s
- return json({...rest,people:people.map(({name,key,avatar,camera,call})=>({name,key,avatar,camera,call})),me:p.key,signals:signals.filter(x=>x.to===p.key&&now-x.t<60000),now})
+ const typing=Object.entries(s.typing||{}).filter(([k,v])=>k!==p.key&&now-v.t<4500).map(([,v])=>v.name)
+ return json({...rest,typing,people:people.map(({name,key,avatar,camera,call})=>({name,key,avatar,camera,call})),me:p.key,signals:signals.filter(x=>x.to===p.key&&now-x.t<60000),now})
  }
  if(op==='packet'){
  const target=s.people.find(a=>a.key===d.to)
@@ -241,10 +242,25 @@ export default {async fetch(req,env){const DB=env.DB,BUCKET=env.BUCKET||(env.B2_
  await DB.prepare('INSERT INTO films VALUES(?,?,?,?,?,0,?)').bind(key,room,id,d.size,mime,now+3600000).run()
  return json({key})
  }
- if(now-p.last<120&&!['video','leave','signal','draw','cam','publish','callState','hang','react','seatReq','seatCancel','seatApprove','seatReject','seatKick','seatLock','publicToggle','stageTitle','localFilm','queueAdd','queueNext','queueRemove','pollCreate','pollVote','pollClose'].includes(op))return fail('Try again in a moment')
+ if(now-p.last<120&&!['video','leave','signal','draw','cam','publish','callState','hang','react','typing','seatReq','seatCancel','seatApprove','seatReject','seatKick','seatLock','publicToggle','stageTitle','localFilm','queueAdd','queueNext','queueRemove','pollCreate','pollVote','pollClose'].includes(op))return fail('Try again in a moment')
  p.last=now
- if(op==='chat'&&typeof d==='string'&&d.trim()){
- s.chat.push({key:p.key,name:p.name,text:d.trim().slice(0,450),t:now});s.chat=s.chat.slice(-60)
+ if(op==='chat'){
+ const text=typeof d==='string'?d.trim().slice(0,450):typeof d?.text==='string'?d.text.trim().slice(0,450):''
+ const img=typeof d?.img==='string'&&/^data:image\/(jpeg|webp|png);base64,[A-Za-z0-9+/=]+$/.test(d.img)&&d.img.length<=34000?d.img:''
+ const reply=d?.reply&&typeof d.reply.name==='string'?{name:d.reply.name.slice(0,24),text:String(d.reply.text||'Photo').slice(0,80)}:null
+ if(!text&&!img)return fail('Empty message')
+ const item={id:uid().slice(0,8),key:p.key,name:p.name,text,t:now}
+ if(img)item.img=img
+ if(reply)item.reply=reply
+ s.chat.push(item);s.chat=s.chat.slice(-60)
+ // Keep at most 6 images in room state so sync stays lightweight & instant
+ let imgs=0;for(let i=s.chat.length-1;i>=0;i--)if(s.chat[i].img&&++imgs>6){delete s.chat[i].img;if(!s.chat[i].text)s.chat[i].text='[Photo expired]'}
+ if(s.typing&&s.typing[p.key])delete s.typing[p.key]
+ }else if(op==='typing'){
+ if(!s.typing)s.typing={}
+ if(d)s.typing[p.key]={name:p.name,t:now}
+ else delete s.typing[p.key]
+ for(const k of Object.keys(s.typing))if(now-s.typing[k].t>4500)delete s.typing[k]
  }else if(op==='leave'||op==='remove'&&host){
  const target=op==='leave'?p:s.people.find(a=>a.key===d&&a!==p)
  if(target){if(op==='remove')s.banned.push(target.id);s.people=s.people.filter(a=>a!==target);if(s.mode===modes[1])reset(s,s.mode)}
@@ -401,11 +417,20 @@ function renderRecent(){
  if(!wrap||!listEl)return
  let list=[];try{list=JSON.parse(localStorage.getItem('sr_recent')||'[]').filter(x=>Date.now()-x.t<21600000)}catch{}
  wrap.hidden=!list.length
- listEl.innerHTML=list.map(r=>'<button type=button class="rchip glassBtn" data-rejoin="'+esc(r.code)+'"><span>⚡ '+esc(r.code)+'</span><small>'+esc(r.mode)+'</small></button>').join('')
+ listEl.innerHTML=list.map(r=>'<div class="rchipWrap glassBtn"><button type=button class=rchipMain data-rejoin="'+esc(r.code)+'"><span>⚡ '+esc(r.code)+'</span><small>'+esc(r.mode)+'</small></button><button type=button class=rchipDel data-delrec="'+esc(r.code)+'" aria-label="Remove">×</button></div>').join('')
  listEl.querySelectorAll('[data-rejoin]').forEach(b=>b.onclick=()=>{
   const c=b.dataset.rejoin;$('code').value=c;dialog('join')
  })
+ listEl.querySelectorAll('[data-delrec]').forEach(b=>b.onclick=e=>{
+  e.stopPropagation()
+  try{
+   const next=JSON.parse(localStorage.getItem('sr_recent')||'[]').filter(x=>x.code!==b.dataset.delrec)
+   localStorage.setItem('sr_recent',JSON.stringify(next))
+   renderRecent()
+  }catch{}
+ })
 }
+on('clearRecent',()=>{localStorage.removeItem('sr_recent');renderRecent();toast('Recent rooms cleared')})
 renderRecent()
 function toast(x){$('toast').textContent=x;$('toast').hidden=false;clearTimeout(timer);timer=setTimeout(()=>$('toast').hidden=true,3200)}
 function setStatusBar(col){
@@ -766,7 +791,46 @@ window.addEventListener('pagehide',e=>{
 })
 on('leave',async()=>{leaving=true;stop();try{await api('leave')}catch{}location.replace(location.pathname+'?home='+Date.now())})
 on('lock',()=>send('lock'))
-$('chat').onsubmit=async e=>{e.preventDefault();let v=$('msg').value.trim();if(v){$('msg').value='';gainXP(3);await send('chat',v)}}
+let chatReply=null,lastTypePing=0
+function setReply(name,text){
+ chatReply=name?{name,text:text||'Photo'}:null
+ const bar=$('replyBar')
+ if(!bar)return
+ bar.hidden=!chatReply
+ if(chatReply){$('replyTxt').textContent=chatReply.name+': '+chatReply.text;$('msg').focus()}
+}
+on('replyCancel',()=>setReply(null))
+$('msg').addEventListener('input',()=>{
+ if(!room||Date.now()-lastTypePing<2500)return
+ lastTypePing=Date.now()
+ api('typing',!!$('msg').value.trim()).catch(()=>{})
+})
+on('chatPhotoBtn',()=>$('chatPhotoInput').click())
+$('chatPhotoInput').onchange=async()=>{
+ const f=$('chatPhotoInput').files[0];if(!f)return
+ $('chatPhotoInput').value=''
+ try{
+  const bmp=await createImageBitmap(f)
+  const maxD=480,sc=Math.min(1,maxD/Math.max(bmp.width,bmp.height))
+  const cv=document.createElement('canvas');cv.width=Math.max(1,Math.round(bmp.width*sc));cv.height=Math.max(1,Math.round(bmp.height*sc))
+  cv.getContext('2d').drawImage(bmp,0,0,cv.width,cv.height);bmp.close?.()
+  let q=0.72,dataUrl=cv.toDataURL('image/jpeg',q)
+  while(dataUrl.length>32000&&q>0.3){q-=0.12;dataUrl=cv.toDataURL('image/jpeg',q)}
+  const payload={text:$('msg').value.trim(),img:dataUrl,reply:chatReply}
+  $('msg').value='';setReply(null);gainXP(6);await send('chat',payload)
+ }catch{toast('Could not process image. Try a JPG/PNG photo.')}
+}
+$('chat').onsubmit=async e=>{
+ e.preventDefault()
+ let v=$('msg').value.trim()
+ if(v){
+  $('msg').value=''
+  const payload=chatReply?{text:v,reply:chatReply}:v
+  setReply(null);gainXP(3);await send('chat',payload)
+ }
+}
+on('imgModalClose',()=>$('imgModal').close())
+$('imgModal').onclick=e=>{if(e.target===$('imgModal'))$('imgModal').close()}
 function tone(n){if(!audio)return;[0,1,2,3].forEach(j=>{let t=audio.currentTime+j*.105,o=audio.createOscillator(),a=audio.createGain();o.type=['sine','triangle','square','sawtooth','sine','triangle'][n];o.frequency.value=[[440,554,659,880],[330,260,196,130],[660,330,660,330],[90,85,60,55],[880,1175,1568,2093],[400,440,400,600]][n][j];a.gain.setValueAtTime(.05,t);a.gain.exponentialRampToValueAtTime(.0001,t+.16);o.connect(a).connect(audio.destination);o.start(t);o.stop(t+.18)})}
 function render(){
  const host=s.me===s.people[0]?.key,m=modes.indexOf(s.mode)
@@ -775,8 +839,31 @@ function render(){
  $('people').innerHTML=s.people.map((p,i)=>'<span>'+esc(face(p))+' '+esc(p.name)+(i?'':' ♛')+(host&&i?'<button data-remove="'+p.key+'">×</button>':'')+'</span>').join('')
  $('people').querySelectorAll('button').forEach(b=>b.onclick=()=>{if(confirm('Remove this person from the room?'))send('remove',b.dataset.remove)})
  const msgs=$('msgs'),latest=s.chat.at(-1)
- if(latest&&latest.t!==lastChat){if(!chatOpen&&latest.key!==s.me)$('dot').hidden=false;cinemaFeed(latest.name,latest.text);lastChat=latest.t}
- if(msgs.dataset.last!==String(s.chat.at(-1)?.t)){msgs.dataset.last=s.chat.at(-1)?.t;msgs.innerHTML=s.chat.map(x=>'<p><b>'+esc(x.name)+'</b> '+esc(x.text)+'</p>').join('')||'<small>Say hello to your squad!</small>';msgs.scrollTop=msgs.scrollHeight}
+ if(latest&&latest.t!==lastChat){if(!chatOpen&&latest.key!==s.me)$('dot').hidden=false;cinemaFeed(latest.name,latest.text||(latest.img?'📷 Sent a photo':''));lastChat=latest.t}
+ const chatKey=s.chat.length+':'+String(latest?.t||'')
+ if(msgs.dataset.last!==chatKey){
+  msgs.dataset.last=chatKey
+  msgs.innerHTML=s.chat.map((x,idx)=>{
+   const mine=x.key===s.me
+   const rep=x.reply?'<div class=mRep><b>'+esc(x.reply.name)+'</b> '+esc(x.reply.text)+'</div>':''
+   const pic=x.img?'<img class=mImg src="'+x.img+'" alt="Shared photo" loading=lazy>':''
+   const txt=x.text?'<span class=mTxt>'+esc(x.text)+'</span>':''
+   return '<div class="mbub'+(mine?' mine':'')+'" data-cidx="'+idx+'">'+rep+'<div class=mMeta><b>'+esc(x.name)+'</b><button type=button class=mRepBtn data-ridx="'+idx+'" title="Reply">↩</button></div>'+pic+txt+'</div>'
+  }).join('')||'<small class=muted>Say hello or drop a photo for your squad!</small>'
+  msgs.querySelectorAll('[data-ridx]').forEach(b=>b.onclick=e=>{
+   e.stopPropagation();const m=s.chat[+b.dataset.ridx];if(m)setReply(m.name,m.text||'📷 Photo')
+  })
+  msgs.querySelectorAll('.mImg').forEach(im=>im.onclick=e=>{
+   e.stopPropagation();$('imgModalPic').src=im.src;$('imgModal').showModal()
+  })
+  msgs.scrollTop=msgs.scrollHeight
+ }
+ const tEl=$('typingNote')
+ if(tEl){
+  const ty=s.typing||[]
+  tEl.hidden=!ty.length
+  if(ty.length)tEl.textContent=(ty.length===1?ty[0]+' is':ty.slice(0,2).join(', ')+' are')+' typing…'
+ }
  if(s.sound&&s.sound.t>lastSound){tone(s.sound.n);lastSound=s.sound.t}
  let a=$('activity')
  if(mode!==s.round){if($('movie')){$('movie').onpause=null;$('movie').pause()}a.innerHTML='';mode=s.round;videoTime=0}
@@ -1246,11 +1333,67 @@ on('hideCamsBtn',()=>{
  touchHud(true)
 })
 window.addEventListener('orientationchange',()=>{if(calls.classList.contains('screenMode'))touchHud(true)})
-let lastTileTap=0
+let lastTileTap=0,camMovedAt=0
+function clampFreeCams(){
+ for(const el of stage.querySelectorAll('.person.freeCam')){
+  const r=el.getBoundingClientRect()
+  const w=Math.min(r.width,window.innerWidth-24),h=Math.min(r.height,window.innerHeight-24)
+  const x=Math.min(Math.max(8,r.left),Math.max(8,window.innerWidth-w-8))
+  const y=Math.min(Math.max(8,r.top),Math.max(8,window.innerHeight-h-8))
+  el.style.left=x+'px';el.style.top=y+'px';el.style.width=w+'px';el.style.height=h+'px'
+ }
+}
+// Drag & Resize any floating camera bubble (.person:not(.major)) anywhere on screen
+(()=>{
+ let drag=null,resz=null
+ stage.addEventListener('pointerdown',e=>{
+  if(calls.classList.contains('mini')||!stage.classList.contains('focused'))return
+  const tile=e.target.closest('.person:not(.major)')
+  if(!tile)return
+  const r=tile.getBoundingClientRect()
+  if(e.target.closest('.camResz')){
+   e.stopPropagation();e.preventDefault()
+   tile.classList.add('freeCam')
+   tile.style.left=r.left+'px';tile.style.top=r.top+'px';tile.style.width=r.width+'px';tile.style.height=r.height+'px'
+   resz={tile,id:e.pointerId,x:e.clientX,y:e.clientY,w:r.width,h:r.height}
+   stage.setPointerCapture(e.pointerId);return
+  }
+  drag={tile,id:e.pointerId,sx:e.clientX,sy:e.clientY,dx:e.clientX-r.left,dy:e.clientY-r.top,w:r.width,h:r.height,moved:false}
+  stage.setPointerCapture(e.pointerId)
+ })
+ stage.addEventListener('pointermove',e=>{
+  if(resz&&e.pointerId===resz.id){
+   const nw=Math.min(Math.max(84,resz.w+(e.clientX-resz.x)),Math.min(300,window.innerWidth-20))
+   const nh=Math.min(Math.max(64,resz.h+(e.clientY-resz.y)),Math.min(320,window.innerHeight-20))
+   resz.tile.style.width=nw+'px';resz.tile.style.height=nh+'px'
+   camMovedAt=Date.now();clampFreeCams();return
+  }
+  if(drag&&e.pointerId===drag.id){
+   if(!drag.moved&&Math.hypot(e.clientX-drag.sx,e.clientY-drag.sy)<6)return
+   if(!drag.moved){
+    drag.moved=true;drag.tile.classList.add('freeCam','dragging')
+    drag.tile.style.width=drag.w+'px';drag.tile.style.height=drag.h+'px'
+   }
+   const x=Math.min(Math.max(8,e.clientX-drag.dx),Math.max(8,window.innerWidth-drag.w-8))
+   const y=Math.min(Math.max(8,e.clientY-drag.dy),Math.max(8,window.innerHeight-drag.h-8))
+   drag.tile.style.left=x+'px';drag.tile.style.top=y+'px'
+   camMovedAt=Date.now()
+  }
+ })
+ const endPtr=e=>{
+  if(drag&&(!e||drag.id===e.pointerId)){drag.tile.classList.remove('dragging');drag=null}
+  if(resz&&(!e||resz.id===e.pointerId)){resz=null}
+ }
+ stage.addEventListener('pointerup',endPtr)
+ stage.addEventListener('pointercancel',endPtr)
+ window.addEventListener('resize',clampFreeCams)
+ window.addEventListener('orientationchange',()=>setTimeout(clampFreeCams,220))
+})()
 function createTile(tid){
  const tile=document.createElement('div');tile.className='person';tile.id=tid
- tile.innerHTML='<img alt="" hidden><video autoplay playsinline></video><div class=face></div><b></b><span class=linkState></span>'
+ tile.innerHTML='<img alt="" hidden><video autoplay playsinline></video><div class=face></div><b></b><span class=linkState></span><div class=camResz title="Resize camera"></div>'
  tile.onclick=()=>{
+  if(Date.now()-camMovedAt<260)return
   if(calls.classList.contains('mini'))return minimize()
   const nowTap=Date.now()
   if(calls.classList.contains('screenMode')&&tile.classList.contains('major')){
@@ -1282,7 +1425,9 @@ function drawPeople(people){
  stage.classList.toggle('focused',!!focus)
  items.forEach(({tid,p,isScr})=>{
   const mine=p.key===s.me,entry=peers.get(p.key),tile=$(tid)||createTile(tid)
-  tile.classList.toggle('major',tid===focus)
+  const isMaj=tid===focus
+  tile.classList.toggle('major',isMaj)
+  if(isMaj||!focus){tile.classList.remove('freeCam','dragging');tile.style.left=tile.style.top=tile.style.width=tile.style.height=''}
   tile.classList.toggle('mirror',!isScr&&mine&&facing==='user')
   tile.classList.toggle('isShare',isScr)
   const v=tile.querySelector('video')
@@ -1876,10 +2021,102 @@ body.screenHudOff #chatBtn{opacity:0!important;pointer-events:none!important;tra
 .chatQuick button{flex:1;padding:6px 0!important;min-height:34px!important;font-size:18px!important;border-radius:14px!important;box-shadow:none!important}
 .seat.occupied{border-color:var(--accent-border)!important;background:var(--accent-soft)!important}
 
+
+/* === v12 LIQUID GLASS POLISH, CARD OVERFLOW FIX, DRAGGABLE CAMS & RICH CHAT === */
+/* 1. Fix Home Activity Cards: Text cleanly inside frosted glass cards, zero overflow */
+#cards{grid-template-columns:repeat(4,minmax(0,1fr))!important;gap:16px!important}
+@media(max-width:960px){#cards{grid-template-columns:repeat(3,minmax(0,1fr))!important}}
+@media(max-width:650px){#cards{grid-template-columns:repeat(2,minmax(0,1fr))!important;gap:12px!important}}
+button.card,body.dark button.card{
+ display:flex!important;flex-direction:column!important;align-items:stretch!important;gap:10px!important;
+ padding:10px 10px 14px!important;border-radius:24px!important;overflow:hidden!important;text-align:left!important;
+ background:linear-gradient(155deg,rgba(255,255,255,.78),rgba(255,255,255,.46))!important;
+ border:1px solid rgba(255,255,255,.75)!important;
+ backdrop-filter:blur(32px) saturate(200%)!important;-webkit-backdrop-filter:blur(32px) saturate(200%)!important;
+ box-shadow:inset 0 1px 1px rgba(255,255,255,.95),0 10px 26px rgba(15,23,42,.08)!important;
+ transition:transform .26s cubic-bezier(.22,1.18,.36,1),box-shadow .24s ease,border-color .24s ease!important;
+}
+body.dark button.card{
+ background:linear-gradient(155deg,rgba(255,255,255,.09),rgba(255,255,255,.035))!important;
+ border:1px solid rgba(255,255,255,.13)!important;
+ box-shadow:inset 0 1px 0 rgba(255,255,255,.18),0 14px 30px rgba(0,0,0,.38)!important;
+}
+button.card:hover:not(:disabled){transform:translateY(-3px)!important;border-color:rgba(10,132,255,.45)!important}
+button.card:active:not(:disabled){transform:scale(.95)!important}
+button.card .tile{margin-bottom:0!important;border-radius:16px!important;width:100%!important;height:auto!important;aspect-ratio:1.18!important}
+button.card>span:not(.tile){display:block;padding:0 5px;min-width:0;overflow:hidden}
+button.card>span:not(.tile){font-size:15.5px;font-weight:700;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+button.card small{display:block;margin-top:3px!important;font-size:12.5px!important;line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+/* 2. Deeper iOS Liquid Glass & Silky Touch on Buttons, Dock & Surfaces */
+button{
+ backdrop-filter:blur(26px) saturate(195%)!important;-webkit-backdrop-filter:blur(26px) saturate(195%)!important;
+ transition:transform .22s cubic-bezier(.22,1.18,.36,1),background .2s ease,box-shadow .2s ease,border-color .2s ease!important;
+}
+body.dark button{
+ background:linear-gradient(155deg,rgba(255,255,255,.11),rgba(255,255,255,.05))!important;
+ border:1px solid rgba(255,255,255,.14)!important;
+ box-shadow:inset 0 1px 0 rgba(255,255,255,.18),0 4px 14px rgba(0,0,0,.28)!important;
+}
+.dock{
+ backdrop-filter:blur(40px) saturate(220%)!important;-webkit-backdrop-filter:blur(40px) saturate(220%)!important;
+}
+.glass,.sheet,dialog,.gcard,.seat,.queueBox,.viewerBox,#queueBox{
+ backdrop-filter:blur(36px) saturate(210%)!important;-webkit-backdrop-filter:blur(36px) saturate(210%)!important;
+}
+
+/* 3. Recent Rooms Chips with Clear All & Single Delete (×) */
+.clearBtn{padding:6px 13px!important;min-height:32px!important;font-size:12.5px!important;border-radius:18px!important;opacity:.88}
+.rchipWrap{display:inline-flex;align-items:center;border-radius:999px;padding:3px 4px 3px 6px;gap:2px}
+.rchipMain{display:inline-flex;align-items:center;gap:7px;padding:6px 10px!important;min-height:34px!important;font-size:13px!important;background:transparent!important;border:0!important;box-shadow:none!important;backdrop-filter:none!important;-webkit-backdrop-filter:none!important}
+.rchipMain small{opacity:.72;font-size:12px}
+.rchipDel{width:26px!important;height:26px!important;min-height:26px!important;padding:0!important;border-radius:50%!important;font-size:15px!important;line-height:1;display:grid;place-content:center;background:rgba(128,136,154,.18)!important;border:0!important;box-shadow:none!important;backdrop-filter:none!important}
+.rchipDel:hover{background:rgba(239,68,68,.26)!important;color:#ef4444!important}
+
+/* 4. Freely Draggable & Resizable Floating Camera Bubbles on Video Call / Screen Share */
+#calls:not(.mini) #stage.focused .person:not(.major){
+ touch-action:none;cursor:grab;user-select:none;
+}
+#calls:not(.mini) #stage.focused .person.freeCam{
+ position:fixed!important;right:auto!important;bottom:auto!important;margin:0!important;
+ z-index:45!important;box-shadow:0 14px 38px rgba(0,0,0,.62)!important;
+}
+#calls:not(.mini) #stage.focused .person.dragging{
+ cursor:grabbing!important;transform:scale(1.03);border-color:rgba(255,255,255,.65)!important;
+}
+.camResz{
+ display:none;position:absolute;right:0;bottom:0;width:24px;height:24px;z-index:8;
+ cursor:nwse-resize;touch-action:none;
+ background:linear-gradient(135deg,transparent 52%,rgba(255,255,255,.72) 52%);
+ border-bottom-right-radius:16px;opacity:.75;
+}
+#calls:not(.mini) #stage.focused .person:not(.major) .camResz{display:block}
+#calls.hudHidden:not(.mini) #stage.focused .person:not(.major){opacity:.9!important}
+
+/* 5. Rich Live Chat (Photo/Meme, Tap-to-Reply, Live Typing & Lightbox) */
+.mbub{background:var(--bg);border:1px solid var(--line);border-radius:16px;padding:9px 12px;margin:8px 0;text-align:left;transition:transform .16s ease}
+.mbub.mine{background:var(--accent-soft);border-color:var(--accent-border)}
+.mMeta{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:3px}
+.mMeta b{font-size:12.5px;color:var(--ink)}
+.mRepBtn{padding:2px 7px!important;min-height:22px!important;font-size:12px!important;border-radius:10px!important;opacity:.7;background:transparent!important;border:0!important;box-shadow:none!important}
+.mRepBtn:hover{opacity:1;background:var(--soft)!important}
+.mRep{font-size:11.5px;padding:5px 8px;margin-bottom:6px;border-left:2.5px solid var(--accent);border-radius:8px;background:rgba(128,136,154,.12);color:var(--sub);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mRep b{color:var(--ink);margin-right:4px}
+.mTxt{display:block;font-size:14px;line-height:1.4;word-break:break-word;color:var(--ink)}
+.mImg{display:block;width:100%;max-height:220px;object-fit:cover;border-radius:12px;margin:6px 0 4px;cursor:zoom-in;border:1px solid var(--line)}
+#typingNote{font-size:12px;color:var(--accent);font-weight:600;text-align:left;padding:2px 6px 6px;animation:appear .2s ease}
+#replyBar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;margin-bottom:6px;border-radius:12px;background:var(--accent-soft);border-left:3px solid var(--accent);font-size:12.5px;text-align:left}
+#replyTxt{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#replyCancel{padding:2px 8px!important;min-height:24px!important;font-size:15px!important;background:transparent!important;border:0!important;box-shadow:none!important}
+.iconBtn{padding:10px 12px!important;min-width:44px!important;flex:0 0 auto;font-size:18px!important}
+dialog.imgLightbox{padding:10px!important;width:min(92vw,680px)!important;background:rgba(10,12,16,.88)!important;border:1px solid rgba(255,255,255,.16)!important}
+#imgModalPic{display:block;width:100%;max-height:80dvh;object-fit:contain;border-radius:16px}
+#imgModalClose{position:absolute;top:14px;right:14px;width:36px;height:36px;min-height:36px!important;padding:0!important;border-radius:50%!important;font-size:20px!important;background:rgba(0,0,0,.65)!important;color:#fff!important;z-index:2}
+
 </style>
 <header><nav><div class=brand><svg viewBox="0 0 40 40"><path d="M3 34V19a17 17 0 0134 0v15q0 6-6 2l-5-4-6 5-6-5-5 4q-6 4-6-2"/><g fill="var(--bg)"><rect x="12" y="15" width="5" height="9" rx="2.5"/><rect x="23" y="15" width="5" height="9" rx="2.5"/></g></svg>SquadRoom</div><button id=install hidden>Install</button><button id=theme><svg viewBox="0 0 24 24"><path d="M20 15A9 9 0 019 4a9 9 0 1 0 11 11Z"/></svg></button><button id=profile><b id=avatar></b><span id=nick></span><small id=xpPill></small></button></nav></header>
 <main id=home><div class=hero id=hero><div class=cover><canvas id=art width=440 height=160></canvas><div class=badge>✦ &nbsp; SquadRoom Originals</div></div><div class=intro><div class=tag>PRIVATE HANGOUT</div><h1>Bring your <br>squad together.</h1><p>Watch, play and chat in your own room.</p><div class=row><button id=create class=primary><svg viewBox="0 0 24 24"><path d="M12 4v16M4 12h16"/></svg>Create room</button><button id=join><svg viewBox="0 0 24 24"><path d="M14 3h6v18h-6M3 12h12m-5-5 5 5-5 5"/></svg>Join room</button></div></div></div>
-<div id=recentWrap hidden><div class="row section" style="margin-top:22px;margin-bottom:10px"><h3>⚡ Recent rooms</h3></div><div id=recentList class="row wrap"></div></div><div id=exploreHead class="row section"><h2 id=heading>Explore activities</h2><small>Choose one to start a room</small></div><div id=cards></div>
+<div id=recentWrap hidden><div class="row section" style="margin-top:22px;margin-bottom:10px"><h3>⚡ Recent rooms</h3><button type=button id=clearRecent class=clearBtn>Clear</button></div><div id=recentList class="row wrap"></div></div><div id=exploreHead class="row section"><h2 id=heading>Explore activities</h2><small>Choose one to start a room</small></div><div id=cards></div>
 <section id=groupsView hidden>
 <div class="row section"><h2>Live Random Groups</h2><button id=refreshGroups>↻ Refresh</button></div>
 <div class="row wrap" style="margin-bottom:16px"><button id=joinRandomGroup class=primary>🎲 Join Random Group</button><button id=createPubGroup>+ Create Public Group</button></div>
@@ -1896,10 +2133,11 @@ body.screenHudOff #chatBtn{opacity:0!important;pointer-events:none!important;tra
 <dialog id=notice><h2>Use backup?</h2><p>Both people must enable it. Encrypted audio and low-resolution snapshots pass through temporary server storage. Expect a short delay.</p><button id=allowBackup class=primary>Enable backup</button> <button id=denyBackup>Cancel</button></dialog><dialog id=modal><button id=close aria-label=Close>×</button><h2 id=title></h2><form id=form><label>Display name<input id=name maxlength=20 required></label><label id=codefield>Room code<input id=code maxlength=8 placeholder="8 characters"></label><div id=err></div><button id=action class=primary></button></form></dialog>
 <dialog id=modeSheet class=bsheet><div class=grabber></div><div class="row sheetHead"><h2>Choose Activity</h2><button id=sheetClose aria-label=Close>×</button></div><div id=sheetGrid></div></dialog>
 <dialog id=pollModal class=bsheet><div class=grabber></div><div class="row sheetHead"><h2>📊 Create Live Poll</h2><button id=pollClose aria-label=Close>×</button></div><form id=pollForm><label>Question<input name=q maxlength=100 placeholder="e.g. Which movie should we watch next?" required></label><label>Option 1<input name=o1 maxlength=50 placeholder="Option 1" required></label><label>Option 2<input name=o2 maxlength=50 placeholder="Option 2" required></label><label>Option 3 (Optional)<input name=o3 maxlength=50 placeholder="Option 3"></label><label>Option 4 (Optional)<input name=o4 maxlength=50 placeholder="Option 4"></label><button class=primary type=submit style="width:100%;margin-top:14px">Launch Poll</button></form></dialog>
+<dialog id=imgModal class=imgLightbox><button id=imgModalClose aria-label=Close>×</button><img id=imgModalPic alt="Shared photo"></dialog>
 <main id=live hidden><div class="row wrap"><h2 id=roomid></h2><button id=nativeShare>Share</button><button id=copy class=primary>Copy invite</button><button id=lock>Lock</button><small id=status>Connecting…</small><button id=leave>Leave</button></div><div class="row wrap" id=people></div>
 <div class=layout><section class=panel><div class="row wrap activityBar"><select id=choose aria-label=Activity hidden></select><div id=modeStrip class=modeStrip></div><button id=pollBtn class=glassBtn>📊 Poll</button><button id=reset class=glassBtn>↺ Restart</button></div><div id=pollBox class=glass hidden></div><div class=callbar><button id=call class=primary>Video call</button><button id=voice>Voice call</button><small id=callNote></small></div>
 <div id=activity></div><div id=reactions></div></section>
-<section class="panel sheet" id=drawer hidden><div class=grabber></div><button id=hideChat aria-label="Close chat">×</button><h2>Room chat</h2><div id=msgs></div><div id=chatQuick class=chatQuick></div><form id=chat class=row><input id=msg placeholder="Say something…" maxlength=450 autocomplete=off><button class=primary>Send</button></form></section></div></main><div id=incoming class=glass hidden><strong id=caller></strong><small>Everyone in this room can join</small><div><button id=accept class=primary>Video</button> <button id=acceptVoice>Voice</button> <button id=decline>Dismiss</button></div></div>
+<section class="panel sheet" id=drawer hidden><div class=grabber></div><button id=hideChat aria-label="Close chat">×</button><h2>Room chat</h2><div id=msgs></div><div id=typingNote hidden></div><div id=replyBar hidden><span id=replyTxt></span><button type=button id=replyCancel aria-label="Cancel reply">×</button></div><div id=chatQuick class=chatQuick></div><form id=chat class=row><button type=button id=chatPhotoBtn class=iconBtn title="Share photo" aria-label="Share photo">📷</button><input id=chatPhotoInput type=file accept="image/*" style="position:fixed;top:-9999px;opacity:0"><input id=msg placeholder="Message or meme…" maxlength=450 autocomplete=off><button class=primary>Send</button></form></section></div></main><div id=incoming class=glass hidden><strong id=caller></strong><small>Everyone in this room can join</small><div><button id=accept class=primary>Video</button> <button id=acceptVoice>Voice</button> <button id=decline>Dismiss</button></div></div>
 <section id=calls hidden>
 <div class=callhead><button id=minimize aria-label="Minimize call">↙</button><button id=pipSize class=pipOnly aria-label="Resize PiP">⤢</button><button id=pipMute class=pipOnly aria-label="Mute">🎙️</button><button id=sysPip aria-label="Background PiP" title="Float in background">⧉</button><button id=rotScreen hidden title="Landscape Cinema">↻ Rotate</button><button id=fillScreen hidden title="Fit or Fill">⤢ Fill</button><button id=hideCamsBtn hidden title="Hide camera overlay">🙈 Hide Cam</button><div><strong id=state></strong><small id=timer></small></div><button id=backup hidden>Use backup</button><button id=retry hidden>Retry</button></div><div id=pipResize class=pipOnly title="Drag to resize"></div>
 <div id=stage></div>
