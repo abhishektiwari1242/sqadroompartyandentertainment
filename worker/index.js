@@ -35,7 +35,7 @@ const defaultSettings={
  upiId:'',upiName:'SquadRoom',customQr:'',
  offerBanner:'🔥 Launch Offer · Save up to 50% on SquadRoom Pro',
  announceBanner:'',
- trialDays:3,
+ trialDays:3,trialPrice:1,
  couponCode:'',couponPct:0,
  freeUploadMb:100,proUploadMb:1024,
  freeRoomCap:4,proRoomCap:12,
@@ -94,7 +94,10 @@ function userView(row,env,now=Date.now()){
   xp:Number(row.xp||0),streak:Number(row.streak||0),last_day:row.last_day||'',
   pro:proUntil>now,pro_until:proUntil,
   trial_used:Number(row.trial_used||0)===1,
-  theme:row.theme||'blue',
+  theme:row.theme||'aurora',
+  frame:row.frame||'none',
+  bio:row.bio||'',
+  vibe:row.vibe||'',
   banned:Number(row.banned||0)===1,
   ref_code:row.ref_code||'',ref_count:Number(row.ref_count||0),
   admin:isAdmin(row.email,env)
@@ -326,7 +329,7 @@ function render(){
  let html='<div class=tabs>'+tabs.map(([k,l])=>'<button class="tab'+(curTab===k?' active':'')+'" data-t="'+k+'">'+l+'</button>').join('')+'</div>'
  if(curTab==='overview'){
   html+='<div class=kpis><div class=kpi><small>Total Users</small><b>'+stats.users+'</b></div><div class=kpi><small>Active Pro</small><b style="color:#4ade80">'+stats.proUsers+'</b></div><div class=kpi><small>Pending UPIs</small><b style="color:#fbbf24">'+stats.pendingCount+'</b></div><div class=kpi><small>Total Revenue</small><b style="color:#60a5fa">₹'+stats.revenue+'</b></div><div class=kpi><small>Live Rooms</small><b>'+stats.liveRooms+'</b></div></div>'
-  html+='<div class=card><h2>⏳ Pending UPI Verifications ('+pending.length+')</h2><p class=sub>Verify UTR in your PhonePe / GPay / Paytm app, then tap Approve to activate Pro instantly.</p>'+(pending.length?pending.map(p=>'<div class=item><div><b>'+esc(p.name)+' · ₹'+p.amount+' ('+esc(p.plan)+')</b><small>'+esc(p.email)+' · UTR: <code>'+esc(p.utr)+'</code> · '+fmtDate(p.created_at)+'</small></div><div class=row><button class=good data-ok="'+p.id+'">✓ Approve</button><button class=danger data-no="'+p.id+'">✕ Reject</button></div></div>').join(''):'<p class=sub style="margin:0">No pending UPI requests right now.</p>')+'</div>'
+  html+='<div class=card><h2>⏳ Pending UPI Verifications ('+pending.length+')</h2><p class=sub>Verify UTR in your PhonePe / GPay / Paytm app, then tap Approve to activate Pro instantly.</p>'+(pending.length?pending.map(p=>'<div class=item><div><b>'+esc(p.name)+' · ₹'+p.amount+' ('+esc(p.plan)+')'+(p.plan==='trial'?'<span class="pill pro">₹'+p.amount+' TRIAL</span>':'')+'</b><small>'+esc(p.email)+' · UTR: <code>'+esc(p.utr)+'</code> · '+fmtDate(p.created_at)+'</small></div><div class=row><button class=good data-ok="'+p.id+'">✓ Approve</button><button class=danger data-no="'+p.id+'">✕ Reject</button></div></div>').join(''):'<p class=sub style="margin:0">No pending UPI requests right now.</p>')+'</div>'
   html+='<div class=card><h2>⚡ Quick Grant or Revoke Pro</h2><p class=sub>Give free Pro days to any friend/creator, or set 0 days to remove Pro immediately.</p><form id=quickGrant class=row><input name=email type=email placeholder="User email address" style="flex:2;min-width:200px" required><input name=days type=number min=0 max=365 value=30 style="flex:0 0 110px" required><button class=primary type=submit>Apply Pro</button></form></div>'
   html+='<div class=card><h2>📜 Recent Processed Payments</h2>'+(recent.length?recent.map(p=>'<div class=item><div><b>'+esc(p.email)+' · ₹'+p.amount+' ('+esc(p.plan)+')</b><small>UTR: '+esc(p.utr)+' · '+fmtDate(p.resolved_at)+'</small></div><span class="pill '+p.status+'">'+esc(p.status)+'</span></div>').join(''):'<p class=sub style="margin:0">No processed payments yet.</p>')+'</div>'
  }
@@ -335,7 +338,7 @@ function render(){
    const off=p.mrp>p.price?Math.round((p.mrp-p.price)*100/p.mrp):0
    return '<div class=planBox><h3><span>'+esc(p.label)+'</span>'+(off?'<span class="pill approved">'+off+'% OFF</span>':'')+'</h3><label>Plan Label<input name="pl_label_'+idx+'" value="'+esc(p.label)+'" required></label><div class=grid2><label>Sale Price (₹)<input type=number min=1 max=9999 name="pl_price_'+idx+'" value="'+p.price+'" required></label><label>Original MRP (₹)<input type=number min=1 max=9999 name="pl_mrp_'+idx+'" value="'+p.mrp+'" required></label></div><div class=grid2><label>Days<input type=number min=1 max=365 name="pl_days_'+idx+'" value="'+p.days+'" required></label><label>Badge Tag<input name="pl_tag_'+idx+'" value="'+esc(p.tag||'')+'"></label></div><label style="display:flex;align-items:center;margin-top:8px"><input type=checkbox name="pl_en_'+idx+'" '+(p.enabled!==false?'checked':'')+'> Show this plan</label></div>'
   }).join('')+'</div></div>'
-  html+='<div class=card><h2>🎁 Free Trial, Promo Coupon & Offer Banner</h2><div class=grid2><label>Free Trial Days for New Accounts (0 = off)<input type=number min=0 max=30 name=trialDays value="'+Number(settings.trialDays||0)+'"></label><label>Offer Banner Text (Pro checkout top)<input name=offerBanner value="'+esc(settings.offerBanner||'')+'" placeholder="e.g. 🔥 Festival Offer — 50% OFF"></label><label>Promo / Coupon Code (optional, e.g. SQUAD20)<input name=couponCode value="'+esc(settings.couponCode||'')+'" placeholder="Leave blank to disable"></label><label>Extra Coupon Discount (%)<input type=number min=0 max=80 name=couponPct value="'+Number(settings.couponPct||0)+'"></label></div><button class=primary type=submit style="margin-top:8px">💾 Save Pricing & Offers</button></div></form>'
+  html+='<div class=card><h2>🎁 Free Trial, Promo Coupon & Offer Banner</h2><div class=grid2><label>Trial Duration in Days (0 = disable trial)<input type=number min=0 max=30 name=trialDays value="'+Number(settings.trialDays||0)+'"></label><label>Trial Price (₹ · 1 = ₹1 UPI Trial, 0 = Free)<input type=number min=0 max=99 name=trialPrice value="'+Number(settings.trialPrice??1)+'"></label><label>Offer Banner Text (Pro checkout top)<input name=offerBanner value="'+esc(settings.offerBanner||'')+'" placeholder="e.g. 🔥 Festival Offer — 50% OFF"></label><label>Promo / Coupon Code (optional, e.g. SQUAD20)<input name=couponCode value="'+esc(settings.couponCode||'')+'" placeholder="Leave blank to disable"></label><label>Extra Coupon Discount (%)<input type=number min=0 max=80 name=couponPct value="'+Number(settings.couponPct||0)+'"></label></div><button class=primary type=submit style="margin-top:8px">💾 Save Pricing & Offers</button></div></form>'
  }
  if(curTab==='upi'){
   html+='<form id=upiForm><div class=card><h2>📲 Direct UPI & QR Settings</h2><p class=sub>Money goes 100% directly to your UPI ID with 0% gateway fee. You can use the automatic amount-locked QR or upload your PhonePe/GPay QR image.</p><div class=grid2><label>Your UPI ID (e.g. yourname@ybl)<input name=upiId value="'+esc(settings.upiId||'')+'" placeholder="name@ybl or 98xxxx@okaxis" required></label><label>Payee Display Name<input name=upiName value="'+esc(settings.upiName||'SquadRoom')+'" required></label></div><div class=qrPrev>'+(settings.customQr?'<img src="'+settings.customQr+'" alt="Custom QR">':'<div style="width:140px;height:140px;border-radius:12px;background:#161b2a;display:grid;place-content:center;text-align:center;font-size:12px;color:#94a3b8;padding:10px">Auto Dynamic UPI QR Active</div>')+'<div><b>Custom Static QR Image (Optional)</b><p class=sub style="margin:4px 0 10px">Leave empty to use auto-generated UPI QR with exact plan amount pre-filled.</p><div class=row><button type=button id=pickQrBtn>📷 Upload QR Image</button>'+(settings.customQr?'<button type=button id=clearQrBtn class=danger>Use Auto QR</button>':'')+'</div><input id=qrFile type=file accept="image/*" hidden></div></div><button class=primary type=submit style="margin-top:14px">💾 Save UPI Settings</button></div></form>'
@@ -370,7 +373,7 @@ function render(){
  if($('priceForm'))$('priceForm').onsubmit=async e=>{
   e.preventDefault();const fd=new FormData(e.target)
   const plans=settings.plans.map((p,i)=>({id:p.id,label:String(fd.get('pl_label_'+i)||p.label).trim().slice(0,24),price:Math.max(1,Number(fd.get('pl_price_'+i))||p.price),mrp:Math.max(1,Number(fd.get('pl_mrp_'+i))||p.mrp),days:Math.max(1,Number(fd.get('pl_days_'+i))||p.days),tag:String(fd.get('pl_tag_'+i)||'').trim().slice(0,18),enabled:fd.get('pl_en_'+i)==='on'}))
-  const next={...settings,plans,trialDays:Math.max(0,Math.min(30,Number(fd.get('trialDays'))||0)),offerBanner:String(fd.get('offerBanner')||'').trim().slice(0,120),couponCode:String(fd.get('couponCode')||'').trim().toUpperCase().replace(/[^A-Z0-9]/g,'').slice(0,16),couponPct:Math.max(0,Math.min(80,Number(fd.get('couponPct'))||0))}
+  const next={...settings,plans,trialDays:Math.max(0,Math.min(30,Number(fd.get('trialDays'))||0)),trialPrice:Math.max(0,Math.min(99,Number(fd.get('trialPrice'))||0)),offerBanner:String(fd.get('offerBanner')||'').trim().slice(0,120),couponCode:String(fd.get('couponCode')||'').trim().toUpperCase().replace(/[^A-Z0-9]/g,'').slice(0,16),couponPct:Math.max(0,Math.min(80,Number(fd.get('couponPct'))||0))}
   try{await api('/admin/settings',next);toast('Pricing, discounts & free trial saved live!');load()}catch(err){toast(err.message)}
  }
  if($('upiForm')){
@@ -536,7 +539,7 @@ export default {async fetch(req,env){const DB=env.DB,BUCKET=env.BUCKET||(env.B2_
   'payments(id TEXT PRIMARY KEY,email TEXT,name TEXT,plan TEXT,amount INTEGER,utr TEXT UNIQUE,status TEXT,created_at INTEGER,resolved_at INTEGER)',
   'settings(k TEXT PRIMARY KEY,v TEXT)'
  ])await DB.prepare('CREATE TABLE IF NOT EXISTS '+schema).bind().run()
- for(const col of ['photo TEXT','pid TEXT','photo_v INTEGER','xp INTEGER','streak INTEGER','last_day TEXT','pro_until INTEGER','ref_code TEXT','referred_by TEXT','ref_count INTEGER','trial_used INTEGER','banned INTEGER','theme TEXT','created_at INTEGER']){
+ for(const col of ['photo TEXT','pid TEXT','photo_v INTEGER','xp INTEGER','streak INTEGER','last_day TEXT','pro_until INTEGER','ref_code TEXT','referred_by TEXT','ref_count INTEGER','trial_used INTEGER','banned INTEGER','theme TEXT','created_at INTEGER','bio TEXT','vibe TEXT','frame TEXT']){
   try{await DB.prepare('ALTER TABLE members ADD COLUMN '+col).bind().run()}catch{}
  }
  ready=true
@@ -556,7 +559,7 @@ export default {async fetch(req,env){const DB=env.DB,BUCKET=env.BUCKET||(env.B2_
   return json({
    upiId:cfg.upiId,upiName:cfg.upiName,customQr:cfg.customQr||'',
    offerBanner:cfg.offerBanner||'',announceBanner:cfg.announceBanner||'',
-   trialDays:Number(cfg.trialDays||0),
+   trialDays:Number(cfg.trialDays||0),trialPrice:Number(cfg.trialPrice??1),
    hasCoupon:!!(cfg.couponCode&&Number(cfg.couponPct)>0),
    freeUploadMb:Number(cfg.freeUploadMb||100),proUploadMb:Number(cfg.proUploadMb||1024),
    freeRoomCap:Number(cfg.freeRoomCap||4),proRoomCap:Number(cfg.proRoomCap||12),
@@ -595,22 +598,32 @@ export default {async fetch(req,env){const DB=env.DB,BUCKET=env.BUCKET||(env.B2_
  if(req.method!=='POST'||req.headers.get('content-type')!=='application/json')return fail('Invalid request')
  if(['/signup','/login','/logout','/me'].includes(path)){if(['/signup','/login'].includes(path)&&!rateOk(req,'auth',20,60000))return fail('Too many attempts. Wait a minute.',429);let result=await auth(req,DB,env,path);return path==='/me'?json({user:result}):result}
  if(path==='/profile'){
-  if(!rateOk(req,'prof',20,60000))return fail('Slow down',429)
+  if(!rateOk(req,'prof',25,60000))return fail('Slow down',429)
   const u=await getSessionMember(req,DB)
   if(!u)return fail('Sign in to edit profile',401)
   const body=await req.json()
-  let nextName=u.name,nextAv=Number(u.avatar)||0,nextPhoto=u.photo||'',nextVer=Number(u.photo_v||0),nextTheme=u.theme||'blue'
+  const isPro=Number(u.pro_until||0)>Date.now()
+  let nextName=u.name,nextAv=Number(u.avatar)||0,nextPhoto=u.photo||'',nextVer=Number(u.photo_v||0)
+  let nextTheme=u.theme||'aurora',nextFrame=u.frame||'none',nextBio=u.bio||'',nextVibe=u.vibe||''
   if(typeof body.name==='string'){const n=body.name.trim().slice(0,20);if(n.length>=1)nextName=n}
   if(Number.isInteger(body.avatar)&&body.avatar>=0&&body.avatar<=5)nextAv=body.avatar
-  if(typeof body.theme==='string'&&['blue','gold','emerald','rose','midnight'].includes(body.theme)){
-   if(body.theme==='blue'||Number(u.pro_until||0)>Date.now())nextTheme=body.theme
+  if(typeof body.bio==='string')nextBio=body.bio.trim().slice(0,60)
+  if(typeof body.vibe==='string'){
+   if(!body.vibe.trim())nextVibe=''
+   else if(isPro)nextVibe=body.vibe.trim().slice(0,20)
+  }
+  if(typeof body.theme==='string'&&['aurora','stars','obsidian','sunset','gold'].includes(body.theme)){
+   if(body.theme==='aurora'||isPro)nextTheme=body.theme
+  }
+  if(typeof body.frame==='string'&&['none','gold','aurora','orbit','ember'].includes(body.frame)){
+   if(body.frame==='none'||isPro)nextFrame=body.frame
   }
   if(body.photo===''){nextPhoto='';nextVer=Date.now()}
   else if(typeof body.photo==='string'){
    if(!/^data:image\/(jpeg|webp|png);base64,[A-Za-z0-9+/=]+$/.test(body.photo)||body.photo.length>56000)return fail('Photo too large or invalid format')
    nextPhoto=body.photo;nextVer=Date.now()
   }
-  await DB.prepare('UPDATE members SET name=?,avatar=?,photo=?,photo_v=?,theme=? WHERE email=?').bind(nextName,nextAv,nextPhoto,nextVer,nextTheme,u.email).run()
+  await DB.prepare('UPDATE members SET name=?,avatar=?,photo=?,photo_v=?,theme=?,frame=?,bio=?,vibe=? WHERE email=?').bind(nextName,nextAv,nextPhoto,nextVer,nextTheme,nextFrame,nextBio,nextVibe,u.email).run()
   const updated=await DB.prepare('SELECT * FROM members WHERE email=?').bind(u.email).first()
   return json({user:userView(updated,env)})
  }
@@ -635,11 +648,12 @@ export default {async fetch(req,env){const DB=env.DB,BUCKET=env.BUCKET||(env.B2_
  if(path==='/pro/start-trial'){
   if(!rateOk(req,'trial',5,60000))return fail('Slow down',429)
   const u=await getSessionMember(req,DB)
-  if(!u)return fail('Sign in first to start your Free Trial.',401)
+  if(!u)return fail('Sign in first to start your Trial.',401)
   const cfg=await getSettings(DB,env)
-  const days=Number(cfg.trialDays||0)
-  if(days<=0)return fail('Free trial is not active right now.')
-  if(Number(u.trial_used||0)===1)return fail('You have already used your free trial on this account.')
+  const days=Number(cfg.trialDays||0),tPrice=Number(cfg.trialPrice??1)
+  if(days<=0)return fail('Trial is not active right now.')
+  if(tPrice>0)return fail('Pay ₹'+tPrice+' via UPI to verify and activate your '+days+'-day trial.')
+  if(Number(u.trial_used||0)===1)return fail('You have already used your trial on this account.')
   const now=Date.now()
   const nextUntil=Math.max(now,Number(u.pro_until||0))+days*86400000
   await DB.prepare('UPDATE members SET pro_until=?,trial_used=1 WHERE email=?').bind(nextUntil,u.email).run()
@@ -653,19 +667,29 @@ export default {async fetch(req,env){const DB=env.DB,BUCKET=env.BUCKET||(env.B2_
   const cfg=await getSettings(DB,env)
   if(!cfg.upiId&&!cfg.customQr)return fail('UPI payments are not configured yet.')
   const body=await req.json()
-  const plan=(cfg.plans||defaultSettings.plans).find(x=>x.id===body.plan&&x.enabled!==false)
-  if(!plan)return fail('Choose a valid plan')
-  let finalAmt=Number(plan.price)
-  const cp=String(body.coupon||'').trim().toUpperCase()
-  if(cp&&cfg.couponCode&&cp===cfg.couponCode.toUpperCase()&&Number(cfg.couponPct)>0){
-   finalAmt=Math.max(1,Math.round(finalAmt*(100-Number(cfg.couponPct))/100))
+  let planId='',finalAmt=0
+  if(body.plan==='trial'){
+   const days=Number(cfg.trialDays||0),tPrice=Number(cfg.trialPrice??1)
+   if(days<=0||tPrice<=0)return fail('UPI trial is not enabled right now.')
+   if(Number(u.trial_used||0)===1)return fail('Trial can only be used once per account.')
+   const pendT=await DB.prepare("SELECT id FROM payments WHERE email=? AND plan='trial' AND status='pending'").bind(u.email).first()
+   if(pendT)return fail('Your ₹'+tPrice+' trial UTR is already submitted and pending approval.')
+   planId='trial';finalAmt=tPrice
+  }else{
+   const plan=(cfg.plans||defaultSettings.plans).find(x=>x.id===body.plan&&x.enabled!==false)
+   if(!plan)return fail('Choose a valid plan')
+   planId=plan.id;finalAmt=Number(plan.price)
+   const cp=String(body.coupon||'').trim().toUpperCase()
+   if(cp&&cfg.couponCode&&cp===cfg.couponCode.toUpperCase()&&Number(cfg.couponPct)>0){
+    finalAmt=Math.max(1,Math.round(finalAmt*(100-Number(cfg.couponPct))/100))
+   }
   }
   const utr=String(body.utr||'').trim().toUpperCase().replace(/[^A-Z0-9]/g,'')
   if(utr.length<10||utr.length>22)return fail('Enter a valid 12-digit UPI UTR / Reference number')
   const exists=await DB.prepare('SELECT id FROM payments WHERE utr=?').bind(utr).first()
   if(exists)return fail('This UTR number has already been submitted.')
   const pid=uid(),now=Date.now()
-  await DB.prepare('INSERT INTO payments(id,email,name,plan,amount,utr,status,created_at,resolved_at) VALUES(?,?,?,?,?,?,?,?,0)').bind(pid,u.email,u.name,plan.id,finalAmt,utr,'pending',now).run()
+  await DB.prepare('INSERT INTO payments(id,email,name,plan,amount,utr,status,created_at,resolved_at) VALUES(?,?,?,?,?,?,?,?,0)').bind(pid,u.email,u.name,planId,finalAmt,utr,'pending',now).run()
   return json({ok:true,id:pid})
  }
  if(path==='/admin/settings'){
@@ -683,6 +707,7 @@ export default {async fetch(req,env){const DB=env.DB,BUCKET=env.BUCKET||(env.B2_
   if(typeof body.offerBanner==='string')next.offerBanner=body.offerBanner.trim().slice(0,120)
   if(typeof body.announceBanner==='string')next.announceBanner=body.announceBanner.trim().slice(0,140)
   if(body.trialDays!==undefined)next.trialDays=Math.max(0,Math.min(30,Math.floor(Number(body.trialDays)||0)))
+  if(body.trialPrice!==undefined)next.trialPrice=Math.max(0,Math.min(99,Math.floor(Number(body.trialPrice)||0)))
   if(typeof body.couponCode==='string')next.couponCode=body.couponCode.trim().toUpperCase().replace(/[^A-Z0-9]/g,'').slice(0,16)
   if(body.couponPct!==undefined)next.couponPct=Math.max(0,Math.min(80,Math.floor(Number(body.couponPct)||0)))
   if(body.freeUploadMb!==undefined)next.freeUploadMb=Math.max(10,Math.min(500,Math.floor(Number(body.freeUploadMb)||100)))
@@ -718,10 +743,12 @@ export default {async fetch(req,env){const DB=env.DB,BUCKET=env.BUCKET||(env.B2_
   const now=Date.now()
   if(body.action==='approve'){
    const cfg=await getSettings(DB,env)
-   const days=(cfg.plans||defaultSettings.plans).find(x=>x.id===pay.plan)?.days||30
+   const isTr=pay.plan==='trial'
+   const days=isTr?(Number(cfg.trialDays)||3):((cfg.plans||defaultSettings.plans).find(x=>x.id===pay.plan)?.days||30)
    const target=await DB.prepare('SELECT pro_until FROM members WHERE email=?').bind(pay.email).first()
    const nextUntil=Math.max(now,Number(target?.pro_until||0))+days*86400000
-   await DB.prepare('UPDATE members SET pro_until=? WHERE email=?').bind(nextUntil,pay.email).run()
+   if(isTr)await DB.prepare('UPDATE members SET pro_until=?,trial_used=1 WHERE email=?').bind(nextUntil,pay.email).run()
+   else await DB.prepare('UPDATE members SET pro_until=? WHERE email=?').bind(nextUntil,pay.email).run()
    await DB.prepare("UPDATE payments SET status='approved',resolved_at=? WHERE id=?").bind(now,pay.id).run()
    return json({ok:true,pro_until:nextUntil})
   }else if(body.action==='reject'){
@@ -793,8 +820,9 @@ export default {async fetch(req,env){const DB=env.DB,BUCKET=env.BUCKET||(env.B2_
  if(s.people.length>=cap)return fail(s.people[0]?.pro?'Room is full':'Free rooms fit '+cap+' people. Upgrade to Pro for up to '+cfg.proRoomCap+' people!')
  const user=await auth(req,DB,env,'/room')
  if(op==='create'&&room.length<8&&!user?.pro)return fail('Custom short room codes require SquadRoom Pro.')
- p={id,avatar:user?.avatar??-1,photo:user?.photo||'',pro:!!user?.pro,name:user?.name||String(name||'Guest').trim().slice(0,20)||'Guest',key:crypto.randomUUID(),last:0}
+ p={id,avatar:user?.avatar??-1,photo:user?.photo||'',pro:!!user?.pro,frame:user?.pro?(user.frame||'gold'):'none',theme:user?.theme||'aurora',bio:user?.bio||'',vibe:user?.pro?(user.vibe||''):'',xp:Number(user?.xp||0),streak:Number(user?.streak||0),name:user?.name||String(name||'Guest').trim().slice(0,20)||'Guest',key:crypto.randomUUID(),last:0}
  s.people.push(p)
+ if(p.pro)s.entry={id:uid().slice(0,8),name:p.name,photo:p.photo,avatar:p.avatar,frame:p.frame,vibe:p.vibe,t:now}
  }
  for(const u of s.people)if(u.call&&now-u.call.time>90000)delete u.call
  const host=s.people[0]===p
@@ -813,7 +841,7 @@ export default {async fetch(req,env){const DB=env.DB,BUCKET=env.BUCKET||(env.B2_
  if(op==='sync'||op==='join'&&existing){
  const {signals,banned,people,...rest}=s
  const typing=Object.entries(s.typing||{}).filter(([k,v])=>k!==p.key&&now-v.t<4500).map(([,v])=>v.name)
- return json({...rest,typing,people:people.map(({name,key,avatar,photo,pro,camera,call})=>({name,key,avatar,photo:photo||'',pro:!!pro,camera,call})),me:p.key,signals:signals.filter(x=>x.to===p.key&&now-x.t<60000),now})
+ return json({...rest,typing,people:people.map(({name,key,avatar,photo,pro,frame,theme,bio,vibe,xp,streak,camera,call})=>({name,key,avatar,photo:photo||'',pro:!!pro,frame:frame||'none',theme:theme||'aurora',bio:bio||'',vibe:vibe||'',xp:xp||0,streak:streak||0,camera,call})),me:p.key,signals:signals.filter(x=>x.to===p.key&&now-x.t<60000),now})
  }
  if(op==='packet'){
  const target=s.people.find(a=>a.key===d.to)
@@ -835,14 +863,14 @@ export default {async fetch(req,env){const DB=env.DB,BUCKET=env.BUCKET||(env.B2_
  await DB.prepare('INSERT INTO films VALUES(?,?,?,?,?,0,?)').bind(key,room,id,d.size,mime,now+3600000).run()
  return json({key})
  }
- if(now-p.last<120&&!['video','leave','signal','draw','cam','publish','callState','hang','react','typing','seatReq','seatCancel','seatApprove','seatReject','seatKick','seatLock','publicToggle','stageTitle','localFilm','queueAdd','queueNext','queueRemove','pollCreate','pollVote','pollClose'].includes(op))return fail('Try again in a moment')
+ if(now-p.last<120&&!['video','leave','signal','draw','cam','publish','callState','hang','react','typing','seatReq','seatCancel','seatApprove','seatReject','seatKick','seatLock','publicToggle','stageTitle','localFilm','queueAdd','queueNext','queueRemove','pollCreate','pollVote','pollClose','ambience'].includes(op))return fail('Try again in a moment')
  p.last=now
  if(op==='chat'){
  const text=typeof d==='string'?d.trim().slice(0,450):typeof d?.text==='string'?d.text.trim().slice(0,450):''
  const img=typeof d?.img==='string'&&/^data:image\/(jpeg|webp|png);base64,[A-Za-z0-9+/=]+$/.test(d.img)&&d.img.length<=34000?d.img:''
  const reply=d?.reply&&typeof d.reply.name==='string'?{name:d.reply.name.slice(0,24),text:String(d.reply.text||'Photo').slice(0,80)}:null
  if(!text&&!img)return fail('Empty message')
- const item={id:uid().slice(0,8),key:p.key,name:p.name,avatar:p.avatar,photo:p.photo||'',pro:!!p.pro,text,t:now}
+ const item={id:uid().slice(0,8),key:p.key,name:p.name,avatar:p.avatar,photo:p.photo||'',pro:!!p.pro,frame:p.frame||'none',vibe:p.vibe||'',text,t:now}
  if(img)item.img=img
  if(reply)item.reply=reply
  s.chat.push(item);s.chat=s.chat.slice(-60)
@@ -861,7 +889,7 @@ export default {async fetch(req,env){const DB=env.DB,BUCKET=env.BUCKET||(env.B2_
  else if(op==='seatReq'&&s.mode===modes[7]){
   if(s.seatLocked)return fail('Seats are locked by Admin')
   if(s.seats.includes(p.key))return fail('Already on a seat')
-  if(!s.seatQueue.some(q=>q.key===p.key))s.seatQueue.push({key:p.key,name:p.name,avatar:p.avatar,photo:p.photo||'',pro:!!p.pro,t:now})
+  if(!s.seatQueue.some(q=>q.key===p.key))s.seatQueue.push({key:p.key,name:p.name,avatar:p.avatar,photo:p.photo||'',pro:!!p.pro,frame:p.frame||'none',vibe:p.vibe||'',t:now})
  }else if(op==='seatCancel'&&s.mode===modes[7]){
   s.seatQueue=s.seatQueue.filter(q=>q.key!==p.key)
   if(!host){s.seats=s.seats.map(k=>k===p.key?null:k);if(p.call)delete p.call}
@@ -890,11 +918,19 @@ export default {async fetch(req,env){const DB=env.DB,BUCKET=env.BUCKET||(env.B2_
  if(s.mode===modes[7]&&!host&&!(s.seats||[]).includes(p.key))return fail('Ask Admin for a seat first');const maxCall=(s.mode===modes[7]||s.people[0]?.pro||p.pro)?6:4;if(!p.call&&s.people.filter(x=>x.call).length>=maxCall)return fail('Call full')
  p.call={pub:typeof d.pub==='string'?d.pub.slice(0,100):'',sid:d.sid,began:p.call?.sid===d.sid?p.call.began:now,time:now,camera:!!d.camera,muted:!!d.muted,sharing:!!d.sharing}
  }else if(op==='hang'){if(p.call?.sid===d.sid)delete p.call}
- else if(op==='react'&&Number.isInteger(d)&&d>=0&&d<6)s.reaction={i:d,t:now,name:p.name}
- else if(op==='signal'&&p.call&&d.msg.source===p.call.sid&&s.people.some(a=>a.key===d.to&&a.call&&a.call.sid===d.msg.target)){
+ else if(op==='ambience'&&host&&['default','cinema','aurora','sunset','obsidian'].includes(d)){
+  if(d!=='default'&&!p.pro)return fail('Host Room Ambience unlocks with SquadRoom Pro.')
+  s.ambience=d
+ }else if(op==='react'&&Number.isInteger(d)&&d>=0&&d<12){
+  if(d>=6&&!p.pro)return fail('VIP Mega Reactions unlock with SquadRoom Pro.')
+  s.reaction={i:d,t:now,name:p.name,vip:d>=6}
+ }else if(op==='signal'&&p.call&&d.msg.source===p.call.sid&&s.people.some(a=>a.key===d.to&&a.call&&a.call.sid===d.msg.target)){
  s.signals=s.signals.filter(a=>now-a.t<30000).slice(-64);if(JSON.stringify(d.msg).length>16000)return fail('Message too large')
  s.signals.push({from:p.key,to:d.to,msg:d.msg,t:now,key:crypto.randomUUID()})
- }else if(op==='sound'&&Number.isInteger(d)&&d>=0&&d<6)s.sound={t:now,n:d}
+ }else if(op==='sound'&&Number.isInteger(d)&&d>=0&&d<12){
+  if(d>=6&&!p.pro)return fail('VIP Soundboard unlocks with SquadRoom Pro.')
+  s.sound={t:now,n:d}
+ }
  else if(op==='create'||op==='join'){}
  else if(round!==s.round)return fail('Activity changed')
  else if(s.mode===modes[1]&&op==='play'&&s.people[s.turn]===p&&!s.win&&Number.isInteger(d)&&s.board[d]===''){
@@ -977,11 +1013,31 @@ function face(p){return faces[p?.avatar]||p?.name?.[0]?.toUpperCase()||'G'}
   document.cookie='sr_ref='+clean+'; Path=/; SameSite=Lax; Max-Age=604800'+(location.protocol==='https:'?'; Secure':'')
  }
 })()
+function frameCls(p){
+ const f=p?.pro?(p.frame||'gold'):'none'
+ return f&&f!=='none'?' fr-'+f:''
+}
 function avatarHtml(p,cls='avImg'){
- if(p?.photo)return '<img class='+cls+' src="'+esc(p.photo)+'" referrerpolicy=no-referrer alt="" onerror="this.outerHTML=\''+esc(face(p))+'\'">'
- return '<span class="avTxt '+cls+'">'+esc(face(p))+'</span>'
+ const fc=frameCls(p)
+ if(p?.photo)return '<img class="'+cls+fc+'" src="'+esc(p.photo)+'" referrerpolicy=no-referrer alt="" onerror="this.outerHTML=\''+esc(face(p))+'\'">'
+ return '<span class="avTxt '+cls+fc+'">'+esc(face(p))+'</span>'
 }
 function proTag(p){return p?.pro?' <span class=proTag title="SquadRoom Pro">PRO</span>':''}
+function nameHtml(p){return '<span class="'+(p?.pro?'proName':'')+'">'+esc(p?.name||'Guest')+'</span>'+proTag(p)}
+function showMiniProfile(u){
+ if(!u)return
+ const box=$('miniProfBody')
+ const thKey=u.pro?(u.theme||'aurora'):'aurora'
+ const lv=Math.min(50,Math.floor(Number(u.xp||0)/100)+1)
+ const dp=u.photo?'<img class="mpAv'+frameCls(u)+'" src="'+esc(u.photo)+'" referrerpolicy=no-referrer alt="">':'<div class="mpAv mpAvTxt'+frameCls(u)+'">'+esc(face(u))+'</div>'
+ box.innerHTML='<div class="liveTheme th-'+esc(thKey)+' mpCover">'+(u.pro?'<span class=npProPill>👑 PRO VIP</span>':'<span class=npFreePill>MEMBER</span>')+'</div>'+
+  '<div class=mpBody>'+dp+'<h3 class=mpName>'+nameHtml(u)+'</h3>'+(u.vibe?'<div class=mpVibe>'+esc(u.vibe)+'</div>':'')+
+  '<p class=mpBio>'+(u.bio?esc(u.bio):'Hanging out on SquadRoom ✨')+'</p>'+
+  '<div class=mpStats><span>⭐ Lv.'+lv+'</span><span>🔥 '+(u.streak||1)+'d Streak</span><span>⚡ '+(u.xp||0)+' XP</span></div></div>'
+ $('miniProf').showModal()
+}
+on('miniProfClose',()=>$('miniProf').close())
+$('miniProf').onclick=e=>{if(e.target===$('miniProf'))$('miniProf').close()}
 function profile(){
  $('nick').innerHTML=esc(name)+proTag(account)
  const av=$('avatar')
@@ -1079,21 +1135,39 @@ async function quickJoinPublic(code){
  if(!code)return
  $('code').value=code;dialog('join')
 }
+let activeTab=0
+const tabTitles=['SquadRoom','Watch Party','Live Groups','Arcade','Profile']
+function moveDockPill(i){
+ const pill=$('dockPill'),btns=[...document.querySelectorAll('.dock button')]
+ const btn=btns[i]
+ if(!pill||!btn)return
+ pill.style.width=btn.offsetWidth+'px'
+ pill.style.transform='translateX('+(btn.offsetLeft-6)+'px)'
+}
+window.addEventListener('resize',()=>moveDockPill(activeTab))
+window.addEventListener('scroll',()=>document.body.classList.toggle('scrolled',window.scrollY>10),{passive:true})
 function tab(i){
  if(i===1)return dialog('create',5)
+ const dir=i>=activeTab?'tabInR':'tabInL'
+ activeTab=i
  const isGroups=i===2,isProfile=i===4
  $('hero').hidden=i===3||isGroups||isProfile
  $('exploreHead').hidden=isGroups||isProfile
  $('cards').hidden=isGroups||isProfile
  $('groupsView').hidden=!isGroups
  $('profileView').hidden=!isProfile
+ if($('navTitle'))$('navTitle').textContent=tabTitles[i]||'SquadRoom'
+ const target=isGroups?$('groupsView'):isProfile?$('profileView'):$('homeMainWrap')
+ if(target){target.classList.remove('tabInR','tabInL');void target.offsetWidth;target.classList.add(dir)}
  if(isGroups){$('recentWrap').hidden=true;loadPublicGroups()}
  else if(isProfile){$('recentWrap').hidden=true;renderProfileView()}
  else{$('heading').textContent=i===3?'Arcade':'Explore activities';renderRecent()}
  document.querySelectorAll('.dock button').forEach((b,n)=>b.classList.toggle('active',i===n))
+ moveDockPill(i)
  window.scrollTo({top:0,behavior:'smooth'})
 }
 document.querySelectorAll('.dock button').forEach((b,i)=>b.onclick=()=>tab(i))
+requestAnimationFrame(()=>moveDockPill(0))
 async function authAPI(path,data={}){
  const res=await fetch('/'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)})
  const r=await res.json()
@@ -1187,12 +1261,20 @@ async function loadAppConfig(){
 loadAppConfig()
 
 const profileThemes={
- blue:{label:'Ocean',grad:'linear-gradient(135deg,#0A84FF,#1d4ed8)'},
- gold:{label:'Royal Gold',grad:'linear-gradient(135deg,#f59e0b,#b45309)'},
- emerald:{label:'Emerald',grad:'linear-gradient(135deg,#10b981,#047857)'},
- rose:{label:'Sunset',grad:'linear-gradient(135deg,#f43f5e,#be123c)'},
- midnight:{label:'Midnight',grad:'linear-gradient(135deg,#334155,#0f172a)'}
+ aurora:{label:'Aurora Silk',desc:'Moving glass waves',pro:false},
+ stars:{label:'Starfield',desc:'Twinkling night sky',pro:true},
+ obsidian:{label:'Obsidian',desc:'Matte executive sheen',pro:true},
+ sunset:{label:'Sunset Orbs',desc:'Floating warm light',pro:true},
+ gold:{label:'Royal Gold',desc:'VIP metallic shimmer',pro:true}
 }
+const avatarFrames={
+ none:{label:'Glass',pro:false},
+ gold:{label:'Crown Gold',pro:true},
+ aurora:{label:'Aurora',pro:true},
+ orbit:{label:'Orbit',pro:true},
+ ember:{label:'Ember',pro:true}
+}
+const vibePresets=['🎬 Movie Buff','👑 Squad Boss','🎧 Vibing','🔥 VIP Member','🎮 Arcade Pro','🌙 Night Owl']
 
 async function handleDpUpload(file,btn){
  if(!file)return
@@ -1214,57 +1296,75 @@ function renderProfileView(){
  if(!box)return
  const st=getStats()
  if(!account){
-  box.innerHTML='<div class=npCard style="text-align:center;padding:28px 20px"><div class=npHeroAv>👤</div><h2 style="margin:10px 0 6px">Sign in to SquadRoom</h2><p class=muted style="max-width:340px;margin:0 auto 18px">Save your custom profile photo, Level, XP, Daily Streak, and unlock SquadRoom Pro across all devices.</p><button type=button id=pvGoogle class=googleBtn style="max-width:320px;margin:0 auto 10px">'+gSvg+'<span>Continue with Google</span></button><div class=row style="justify-content:center;gap:10px;margin-top:8px"><button type=button id=pvLogin class=primary>Log in with Email</button><button type=button id=pvSignup>Create Account</button></div></div><div class=npList><div class=npRow><span>🌙 Dark Mode</span><button type=button id=pvThemeBtn>'+(document.body.classList.contains('dark')?'On':'Off')+'</button></div><a class=npRow href=/privacy><span>🔒 Privacy Policy</span><i>›</i></a><a class=npRow href=/terms><span>📄 Terms &amp; Conditions</span><i>›</i></a><a class=npRow href=/refund><span>💳 Refund Policy</span><i>›</i></a></div>'
+  box.innerHTML='<div class="npCard glassCard" style="text-align:center;padding:30px 20px"><div class=npHeroAv>👤</div><h2 style="margin:12px 0 6px">Sign in to SquadRoom</h2><p class=muted style="max-width:340px;margin:0 auto 18px">Unlock your custom profile photo, Live Themes, Level, XP, Daily Streak &amp; SquadRoom Pro.</p><button type=button id=pvGoogle class=googleBtn style="max-width:320px;margin:0 auto 10px">'+gSvg+'<span>Continue with Google</span></button><div class=row style="justify-content:center;gap:10px;margin-top:8px"><button type=button id=pvLogin class=primary>Log in with Email</button><button type=button id=pvSignup>Create Account</button></div></div><div class="npList glassCard"><div class=npRow><span>🌙 Appearance</span><button type=button id=pvThemeBtn>'+(document.body.classList.contains('dark')?'Dark':'Light')+'</button></div><a class=npRow href=/privacy><span>🔒 Privacy Policy</span><i>›</i></a><a class=npRow href=/terms><span>📄 Terms &amp; Conditions</span><i>›</i></a><a class=npRow href=/refund><span>💳 Refund Policy</span><i>›</i></a></div>'
   on('pvGoogle',()=>{const b=$('pvGoogle');b.disabled=true;b.lastElementChild.textContent='Opening Google…';location.href='/auth/google'})
   on('pvLogin',()=>accountSheet('login'))
   on('pvSignup',()=>accountSheet('signup'))
   on('pvThemeBtn',()=>{theme(!document.body.classList.contains('dark'));renderProfileView()})
   return
  }
- const th=profileThemes[account.theme]||profileThemes.blue
+ const thKey=profileThemes[account.theme]?account.theme:'aurora'
  const proDays=account.pro?Math.max(1,Math.ceil((account.pro_until-Date.now())/86400000)):0
  const refNeed=Number(appCfg?.refNeed||3),refDays=Number(appCfg?.refDays||3),refProg=account.ref_count%refNeed
  const refUrl=location.origin+'/?ref='+encodeURIComponent(account.ref_code)
- const trialDays=Number(appCfg?.trialDays||0),canTrial=!account.pro&&!account.trial_used&&trialDays>0
+ const trialDays=Number(appCfg?.trialDays||3),trialPrice=Number(appCfg?.trialPrice??1)
+ const canTrial=!account.pro&&!account.trial_used&&trialDays>0
  const minPrice=Math.min(...((appCfg?.plans||[{price:19}]).map(p=>p.price)))
  const dpEl=account.photo
-  ?'<img class="npAvImg'+(account.pro?' proRing':'')+'" src="'+esc(account.photo)+'" referrerpolicy=no-referrer alt="">'
-  :'<div class="npAvImg npAvTxt'+(account.pro?' proRing':'')+'">'+esc(face(account))+'</div>'
- const themeSwatches=Object.entries(profileThemes).map(([k,v])=>'<button type=button class="swBtn'+(account.theme===k?' active':'')+'" data-pth="'+k+'" style="background:'+v.grad+'" title="'+v.label+(k!=='blue'&&!account.pro?' (Pro)':'')+'">'+(account.theme===k?'✓':(k!=='blue'&&!account.pro?'🔒':''))+'</button>').join('')
+  ?'<img class="npAvImg'+frameCls(account)+'" src="'+esc(account.photo)+'" referrerpolicy=no-referrer alt="">'
+  :'<div class="npAvImg npAvTxt'+frameCls(account)+'">'+esc(face(account))+'</div>'
+
+ const themeCards=Object.entries(profileThemes).map(([k,v])=>'<button type=button class="thPick'+(thKey===k?' active':'')+'" data-pth="'+k+'"><span class="liveTheme th-'+k+' thMini">'+(v.pro&&!account.pro?'<i>🔒</i>':'')+(thKey===k?'<i>✓</i>':'')+'</span><small>'+v.label+'</small></button>').join('')
+ const framePills=Object.entries(avatarFrames).map(([k,v])=>'<button type=button class="frPick'+(account.frame===k?' active':'')+'" data-pfr="'+k+'"><span class="frDot fr-'+k+'"></span>'+v.label+(v.pro&&!account.pro?' 🔒':'')+'</button>').join('')
+ const vibePills=vibePresets.map(v=>'<button type=button class="vbPick'+(account.vibe===v?' active':'')+'" data-pvb="'+esc(v)+'">'+esc(v)+'</button>').join('')
 
  box.innerHTML=
-  '<div class=npCard>'+
-   '<div class=npCover style="background:'+th.grad+'">'+(account.pro?'<span class=npProPill>👑 PRO MEMBER · '+proDays+'d left</span>':'<span class=npFreePill>FREE ACCOUNT</span>')+'</div>'+
+  '<div class="npCard glassCard">'+
+   '<div class="liveTheme th-'+thKey+' npCover"><button type=button id=pvPreviewBtn class=npPrevBtn>👁️ Preview Card</button>'+(account.pro?'<span class=npProPill>👑 PRO · '+proDays+'d left</span>':'<span class=npFreePill>FREE</span>')+'</div>'+
    '<div class=npHead>'+
     '<div class=npAvBox>'+dpEl+'<button type=button id=pvChangeDp class=npCamBtn title="Change profile photo" aria-label="Change photo">📷</button><input id=pvDpFile type=file accept="image/*" style="position:fixed;top:-9999px;opacity:0"></div>'+
-    '<div class=npIdentity><div class=npNameRow><h2>'+esc(account.name)+proTag(account)+'</h2><button type=button id=pvEditName class=tinyBtn title="Edit name">✏️</button></div><p class=muted style="margin:2px 0 0;font-size:13px">'+esc(account.email)+'</p>'+(account.photo?'<button type=button id=pvRemoveDp class=npLinkBtn>Remove photo</button>':'')+'</div>'+
+    '<div class=npIdentity>'+
+     '<div class=npNameRow><h2>'+nameHtml(account)+'</h2><button type=button id=pvEditName class=tinyBtn title="Edit name">✏️</button></div>'+
+     (account.vibe?'<div class=npVibeChip>'+esc(account.vibe)+'</div>':'')+
+     '<p class=npBioLine id=pvEditBio title="Tap to edit bio">'+(account.bio?esc(account.bio):'<span class=muted>+ Add a short bio or mood…</span>')+' <span>✏️</span></p>'+
+     '<div class=npSubRow><small class=muted>'+esc(account.email)+'</small>'+(account.photo?'<button type=button id=pvRemoveDp class=npLinkBtn>Remove photo</button>':'')+'</div>'+
+    '</div>'+
    '</div>'+
    '<div class=npStats>'+
     '<div class=npStat><b>⭐ Lv.'+st.lv+'</b><small>'+st.xp+' XP'+(account.pro?' · 2x':'')+'</small></div>'+
     '<div class=npStat><b>🔥 '+st.streak+'</b><small>Day Streak</small></div>'+
-    '<div class=npStat><b>🎁 '+account.ref_count+'</b><small>Friends Invited</small></div>'+
+    '<div class=npStat><b>🎁 '+account.ref_count+'</b><small>Invited</small></div>'+
    '</div>'+
-   '<div class=npXpWrap><div class=xpTop><small>Progress to Level '+(st.lv+1)+'</small><small>'+st.prog+' / 100 XP</small></div><div class=xpTrack><div class=xpFill style=width:'+st.prog+'%></div></div></div>'+
+   '<div class=npXpWrap><div class=xpTop><small>Level '+(st.lv+1)+' Progress</small><small>'+st.prog+' / 100 XP</small></div><div class=xpTrack><div class=xpFill style=width:'+st.prog+'%></div></div></div>'+
   '</div>'+
 
-  '<div class="npProBox'+(account.pro?' isPro':'')+'">'+
-   '<div class=npProTop><div><b>'+(account.pro?'👑 SquadRoom Pro Active':'⚡ Upgrade to SquadRoom Pro')+'</b><small>'+(account.pro?proDays+' day'+(proDays===1?'':'s')+' remaining · 1080p HD · 1 GB Cloud · 2x XP':'1080p60 HD Calls · 1 GB Movies · Custom Room Codes · 4 Camera Filters · 2x XP · From ₹'+minPrice)+'</small></div>'+
-   '<div class=npProBtns>'+(canTrial?'<button type=button id=pvTrialBtn class=trialBtn>🎁 '+trialDays+'-Day Free Trial</button>':'')+'<button type=button id=pvGoPro class=primary>'+(account.pro?'Extend Pro':'Go Pro')+'</button></div></div>'+
+  '<div class="npProBox glassCard'+(account.pro?' isPro':'')+'">'+
+   '<div class=npProTop><div><b>'+(account.pro?'👑 SquadRoom Pro Active':'👑 Upgrade to SquadRoom Pro')+'</b><small>'+(account.pro?proDays+' day'+(proDays===1?'':'s')+' left · VIP Entry · Mega Reactions · 1080p HD · 1 GB Movies':'VIP Entry Banner · Mega Reactions · Animated Frames · 1080p60 HD · 1 GB Movies · Ambilight · Voice FX · From ₹'+minPrice)+'</small></div>'+
+   '<div class=npProBtns>'+(canTrial?'<button type=button id=pvTrialBtn class=trialBtn>⚡ '+trialDays+'d Trial '+(trialPrice>0?'₹'+trialPrice:'FREE')+'</button>':'')+'<button type=button id=pvGoPro class=primary>'+(account.pro?'Extend Pro':'Go Pro')+'</button></div></div>'+
    (appCfg?.offerBanner&&!account.pro?'<div class=npOfferTag>'+esc(appCfg.offerBanner)+'</div>':'')+
   '</div>'+
 
-  '<div class=npCard style="padding:16px 18px"><div class=xpTop style="margin-bottom:8px"><b>🎁 Invite &amp; Earn Free Pro</b><span>'+refProg+'/'+refNeed+' friends → '+refDays+'d Pro</span></div><div class=xpTrack><div class=xpFill style=width:'+Math.round(refProg*100/refNeed)+'%></div></div><div class=npRefBar><code>'+esc(account.ref_code)+'</code><div class=row style="gap:6px"><button type=button id=pvCopyRef>Copy Link</button><a class="btnWa primary" target=_blank rel=noopener href="https://wa.me/?text='+encodeURIComponent('Join me on SquadRoom for Watch Party, HD Video Calls & Games! Sign up with my invite link: '+refUrl)+'">WhatsApp</a></div></div></div>'+
+  '<div class="npCard glassCard" style="padding:16px 18px;text-align:left">'+
+   '<div class=custHead><b>✨ Live Profile Themes</b>'+(account.pro?'<small class=muted>Visible to everyone on your card</small>':'<span class=proTag>PRO</span>')+'</div>'+
+   '<div class=thGrid>'+themeCards+'</div>'+
+   '<div class=custHead style="margin-top:16px"><b>💍 Animated DP Frame</b>'+(account.pro?'<small class=muted>Shows in rooms, calls &amp; chat</small>':'<span class=proTag>PRO</span>')+'</div>'+
+   '<div class=frRow>'+framePills+'</div>'+
+   '<div class=custHead style="margin-top:16px"><b>🏷️ Room Vibe Tag</b>'+(account.pro?'<button type=button id=pvCustomVibe class=tinyBtn>✏️ Custom</button>':'<span class=proTag>PRO</span>')+'</div>'+
+   '<div class=vbRow>'+vibePills+(account.vibe?'<button type=button class=vbPick id=pvClearVibe>✕ Clear</button>':'')+'</div>'+
+  '</div>'+
 
-  '<div class=npList>'+
-   (account.admin?'<a class="npRow npAdminRow" href=/admin target=_blank rel=noopener><span>👑 <b>Owner Admin Dashboard</b><small style="display:block;font-size:12px;opacity:.85">Pricing, Discounts, Free Trial, UPI QR, Users &amp; Live Rooms</small></span><i>↗</i></a>':'')+
-   '<div class=npRow><span>🎨 Profile Cover Theme'+(account.pro?'':' <span class=proTag>PRO</span>')+'</span><div class=swRow>'+themeSwatches+'</div></div>'+
-   '<div class=npRow><span>🌙 Dark Mode</span><button type=button id=pvThemeBtn>'+(document.body.classList.contains('dark')?'Dark':'Light')+'</button></div>'+
+  '<div class="npCard glassCard" style="padding:16px 18px"><div class=xpTop style="margin-bottom:8px"><b>🎁 Invite &amp; Earn Free Pro</b><span>'+refProg+'/'+refNeed+' friends → '+refDays+'d Pro</span></div><div class=xpTrack><div class=xpFill style=width:'+Math.round(refProg*100/refNeed)+'%></div></div><div class=npRefBar><code>'+esc(account.ref_code)+'</code><div class=row style="gap:6px"><button type=button id=pvCopyRef>Copy Link</button><a class="btnWa primary" target=_blank rel=noopener href="https://wa.me/?text='+encodeURIComponent('Join me on SquadRoom for Watch Party, HD Video Calls & Games! Sign up with my invite link: '+refUrl)+'">WhatsApp</a></div></div></div>'+
+
+  '<div class="npList glassCard">'+
+   (account.admin?'<a class="npRow npAdminRow" href=/admin target=_blank rel=noopener><span>👑 <b>Owner Admin Dashboard</b><small style="display:block;font-size:12px;opacity:.85">Pricing, ₹1 Trial, Discounts, UPI QR, Users &amp; Live Rooms</small></span><i>↗</i></a>':'')+
+   '<div class=npRow><span>🌙 Appearance</span><button type=button id=pvThemeBtn>'+(document.body.classList.contains('dark')?'Dark Mode':'Light Mode')+'</button></div>'+
    '<a class=npRow href=/privacy><span>🔒 Privacy Policy</span><i>›</i></a>'+
    '<a class=npRow href=/terms><span>📄 Terms of Service</span><i>›</i></a>'+
    '<a class=npRow href=/refund><span>💳 Refund Policy</span><i>›</i></a>'+
    '<button type=button id=pvLogout class="npRow npDangerRow"><span>🚪 Log Out</span><i>›</i></button>'+
   '</div>'
 
+ on('pvPreviewBtn',()=>showMiniProfile(account))
  on('pvChangeDp',()=>$('pvDpFile').click())
  $('pvDpFile').onchange=()=>handleDpUpload($('pvDpFile').files[0],$('pvChangeDp'))
  if($('pvRemoveDp'))on('pvRemoveDp',async()=>{try{await authAPI('profile',{photo:''});renderProfileView();toast('Profile photo removed')}catch(e){toast(e.message)}})
@@ -1273,14 +1373,39 @@ function renderProfileView(){
   if(!next||!next.trim()||next.trim()===account.name)return
   try{await authAPI('profile',{name:next.trim()});localStorage.setItem('nick',account.name);renderProfileView();toast('Display name updated!')}catch(e){toast(e.message)}
  })
- on('pvGoPro',openProModal)
- if($('pvTrialBtn'))on('pvTrialBtn',startFreeTrial)
+ on('pvEditBio',async()=>{
+  const next=prompt('Your short bio / mood (max 60 chars):',account.bio||'')
+  if(next===null)return
+  try{await authAPI('profile',{bio:next.trim()});renderProfileView();toast('Bio updated!')}catch(e){toast(e.message)}
+ })
+ on('pvGoPro',()=>openProModal())
+ if($('pvTrialBtn'))on('pvTrialBtn',()=>{
+  if(trialPrice>0)openProModal('trial')
+  else startFreeTrial()
+ })
  on('pvCopyRef',async()=>{try{await navigator.clipboard.writeText(refUrl);toast('Invite link copied!')}catch{prompt('Copy invite link',refUrl)}})
  on('pvThemeBtn',()=>{theme(!document.body.classList.contains('dark'));renderProfileView()})
  box.querySelectorAll('[data-pth]').forEach(b=>b.onclick=async()=>{
   const k=b.dataset.pth
-  if(k!=='blue'&&!account.pro){toast('Custom Profile Themes unlock with SquadRoom Pro!');return openProModal()}
-  try{await authAPI('profile',{theme:k});renderProfileView();toast('Profile theme updated!')}catch(e){toast(e.message)}
+  if(profileThemes[k]?.pro&&!account.pro){toast('Live Animated Themes unlock with SquadRoom Pro!');return openProModal()}
+  try{await authAPI('profile',{theme:k});renderProfileView();toast('Live Theme: '+profileThemes[k].label)}catch(e){toast(e.message)}
+ })
+ box.querySelectorAll('[data-pfr]').forEach(b=>b.onclick=async()=>{
+  const k=b.dataset.pfr
+  if(avatarFrames[k]?.pro&&!account.pro){toast('Animated DP Frames unlock with SquadRoom Pro!');return openProModal()}
+  try{await authAPI('profile',{frame:k});renderProfileView();toast('DP Frame: '+avatarFrames[k].label)}catch(e){toast(e.message)}
+ })
+ box.querySelectorAll('[data-pvb]').forEach(b=>b.onclick=async()=>{
+  if(!account.pro){toast('Room Vibe Tags unlock with SquadRoom Pro!');return openProModal()}
+  try{await authAPI('profile',{vibe:b.dataset.pvb});renderProfileView();toast('Vibe Tag updated!')}catch(e){toast(e.message)}
+ })
+ if($('pvCustomVibe'))on('pvCustomVibe',async()=>{
+  const v=prompt('Custom Vibe Tag (max 20 chars, e.g. 🎬 Cinema King):',account.vibe||'')
+  if(v===null)return
+  try{await authAPI('profile',{vibe:v.trim()});renderProfileView();toast('Vibe Tag saved!')}catch(e){toast(e.message)}
+ })
+ if($('pvClearVibe'))on('pvClearVibe',async()=>{
+  try{await authAPI('profile',{vibe:''});renderProfileView();toast('Vibe Tag cleared')}catch(e){toast(e.message)}
  })
  on('pvLogout',async()=>{
   try{
@@ -1308,7 +1433,7 @@ function accountSheet(page='login'){
  const reg=page==='signup',a=$('authContent')
  if(account){
   const st=getStats()
-  a.innerHTML='<div style="text-align:center">'+(account.photo?'<img class=bigAvImg src="'+esc(account.photo)+'" referrerpolicy=no-referrer alt="">':'<div class=bigFace>'+esc(face(account))+'</div>')+'<h2 style="margin:6px 0 2px">'+esc(account.name)+proTag(account)+'</h2><p class=muted style="margin:0 0 12px">'+esc(account.email)+'</p><div class=xpBox><div class=xpTop><b>⭐ Level '+st.lv+'</b><span>🔥 '+st.streak+'d · '+st.xp+' XP</span></div><div class=xpTrack><div class=xpFill style=width:'+st.prog+'%></div></div></div><div class=row style="gap:8px"><button type=button id=inRoomPro class=primary style="flex:1">'+(account.pro?'👑 Pro Active':'⚡ Go Pro')+'</button>'+(account.admin?'<a class="btnAdminLink" href=/admin target=_blank rel=noopener>👑 Admin</a>':'')+'</div></div>'
+  a.innerHTML='<div style="text-align:center">'+(account.photo?'<img class="bigAvImg'+frameCls(account)+'" src="'+esc(account.photo)+'" referrerpolicy=no-referrer alt="">':'<div class=bigFace>'+esc(face(account))+'</div>')+'<h2 style="margin:6px 0 2px">'+nameHtml(account)+'</h2><p class=muted style="margin:0 0 12px">'+esc(account.email)+'</p><div class=xpBox><div class=xpTop><b>⭐ Level '+st.lv+'</b><span>🔥 '+st.streak+'d · '+st.xp+' XP</span></div><div class=xpTrack><div class=xpFill style=width:'+st.prog+'%></div></div></div><div class=row style="gap:8px"><button type=button id=inRoomPro class=primary style="flex:1">'+(account.pro?'👑 Pro Active':'⚡ Go Pro')+'</button>'+(account.admin?'<a class="btnAdminLink" href=/admin target=_blank rel=noopener>👑 Admin</a>':'')+'</div></div>'
   if(!$('auth').open)$('auth').showModal()
   on('inRoomPro',()=>{$('auth').close();openProModal()})
   return
@@ -1339,12 +1464,13 @@ authAPI('me').then(()=>{
  else if(qp.get('auth_err')){toast(qp.get('auth_err'));history.replaceState(null,'',location.pathname+location.hash)}
 }).catch(()=>toast('Guest mode'))
 
-// ⚡ SquadRoom Pro Checkout (Dynamic Prices, % OFF, Free Trial, Promo Code & Crisp SVG UPI QR)
+// 👑 Premium SquadRoom Pro Checkout (Fintech UPI QR, ₹1 Trial, % OFF, Promo Code & Status Tracker)
 let proCfg=null,selPlan='month',appliedCoupon=null
-async function openProModal(){
+async function openProModal(forcePlan=''){
  if(!account){toast('Sign in with Google or Email first so Pro stays linked to your account.');return accountSheet('login')}
+ if(forcePlan)selPlan=forcePlan
  const body=$('proContent')
- body.innerHTML='<p class=muted style="text-align:center;padding:24px 0">Loading SquadRoom Pro…</p>'
+ body.innerHTML='<p class=muted style="text-align:center;padding:28px 0">Loading SquadRoom Pro…</p>'
  if(!$('proModal').open)$('proModal').showModal()
  try{
   const [cRes,pRes]=await Promise.all([fetch('/pro-config'),fetch('/pro/my-payments')])
@@ -1352,35 +1478,47 @@ async function openProModal(){
   const pData=await pRes.json()
   if(pData.user){account=pData.user;profile();if(!$('profileView').hidden)renderProfileView()}
   const plans=proCfg.plans||[]
-  if(plans.length&&!plans.some(x=>x.id===selPlan))selPlan=(plans[1]||plans[0]).id
+  const trialOk=!account?.pro&&!account?.trial_used&&Number(proCfg.trialDays||0)>0&&Number(proCfg.trialPrice??1)>0
+  if(selPlan==='trial'&&!trialOk)selPlan=(plans[1]||plans[0])?.id||'month'
+  else if(selPlan!=='trial'&&plans.length&&!plans.some(x=>x.id===selPlan))selPlan=(plans[1]||plans[0]).id
   renderProModal(pData.payments||[])
  }catch{body.innerHTML='<p class=muted>Unable to load Pro details. Check your internet and try again.</p>'}
 }
 function renderProModal(myPays=[]){
  const body=$('proContent')
  const plans=proCfg?.plans?.length?proCfg.plans:[{id:'week',label:'Weekly Pass',days:7,price:19,mrp:39,tag:'Starter'},{id:'month',label:'Monthly Pro',days:30,price:49,mrp:99,tag:'Most Popular'}]
- const plan=plans.find(x=>x.id===selPlan)||plans[0]
+ const trialDays=Number(proCfg?.trialDays||3),trialPrice=Number(proCfg?.trialPrice??1)
+ const canTrial=!account?.pro&&!account?.trial_used&&trialDays>0
+ const isTrialSel=selPlan==='trial'&&canTrial&&trialPrice>0
+ const plan=isTrialSel?{id:'trial',label:trialDays+'-Day VIP Trial',days:trialDays,price:trialPrice,mrp:19}:(plans.find(x=>x.id===selPlan)||plans[0])
  const basePrice=Number(plan.price)
- const finalPrice=appliedCoupon?Math.max(1,Math.round(basePrice*(100-appliedCoupon.pct)/100)):basePrice
+ const finalPrice=(!isTrialSel&&appliedCoupon)?Math.max(1,Math.round(basePrice*(100-appliedCoupon.pct)/100)):basePrice
  const upiId=proCfg?.upiId||'',upiName=proCfg?.upiName||'SquadRoom',customQr=proCfg?.customQr||''
  const upiUrl=upiId?'upi://pay?pa='+encodeURIComponent(upiId)+'&pn='+encodeURIComponent(upiName)+'&am='+finalPrice+'&cu=INR&tn=SquadRoomPro':''
- const trialDays=Number(proCfg?.trialDays||0),canTrial=!account?.pro&&!account?.trial_used&&trialDays>0
  const qrVisual=customQr?'<img class=qrSvg src="'+customQr+'" alt="UPI QR">':(upiUrl?makeQrSvg(upiUrl):'')
 
- const offerHtml=proCfg?.offerBanner?'<div class=proOfferBar>'+esc(proCfg.offerBanner)+'</div>':''
- const trialHtml=canTrial?'<div class=trialBanner><div><b>🎁 Try Pro FREE for '+trialDays+' Day'+(trialDays===1?'':'s')+'</b><small>Instant activation · No UPI or card needed</small></div><button type=button id=modalTrialBtn class=trialBtn>Start Free Trial</button></div>':''
- const perks='<div class=perkGrid><span>🎬 1080p60 HD Calls &amp; Share</span><span>☁️ '+Math.round((proCfg?.proUploadMb||1024)/102.4)/10+' GB Cloud Movies</span><span>✨ Custom Room Codes</span><span>👥 Up to '+(proCfg?.proRoomCap||12)+' People Rooms</span><span>🎵 '+(proCfg?.proQueueCap||25)+'-Video Queue + Speed</span><span>🎨 4 Live Camera Filters</span><span>⏳ 24-Hour Room Life</span><span>👑 PRO Ring, Themes &amp; 2x XP</span></div>'
+ const heroHtml='<div class="liveTheme th-gold payHero"><div class=payHeroTop><span class=payBadge>👑 SQUADROOM VIP</span>'+(proCfg?.offerBanner?'<span class=payOfferPill>'+esc(proCfg.offerBanner)+'</span>':'')+'</div><h2>Stand Out in Every Room</h2><p>Unlock HD Watch Parties, VIP Entry, Mega Reactions, Animated Frames, Room Ambience &amp; more.</p></div>'
+
+ const trialCard=canTrial?(trialPrice>0
+  ?'<button type=button class="trialCard'+(isTrialSel?' active':'')+'" data-plan="trial"><div><b>⚡ '+trialDays+'-Day Trial Pass · Only ₹'+trialPrice+'</b><small>One-time ₹'+trialPrice+' UPI verification · Full VIP access · No auto-debit</small></div><span class=trialPricePill>'+(isTrialSel?'✓ Selected':'Try ₹'+trialPrice)+'</span></button>'
+  :'<div class=trialBanner><div><b>🎁 Try Pro FREE for '+trialDays+' Days</b><small>Instant activation · No payment needed</small></div><button type=button id=modalTrialBtn class=trialBtn>Start Free Trial</button></div>'):''
+
+ const perks='<div class=perkGrid><span>👑 VIP Grand Entry Banner</span><span>🎉 Mega Screen Reactions</span><span>💍 Animated Frames &amp; Shimmer</span><span>🎨 Host Room Ambience</span><span>🎬 1080p60 HD + 4.5M Share</span><span>✨ Cinema Ambilight &amp; Speed</span><span>🎙️ 4 Cam Filters + Voice FX</span><span>🔊 6 Extra VIP Sounds</span><span>☁️ '+Math.round((proCfg?.proUploadMb||1024)/102.4)/10+' GB Cloud + '+(proCfg?.proRoomCap||12)+'p Rooms</span><span>⭐ Live Themes, Vibe &amp; 2x XP</span></div>'
+
  const planBtns='<div class=planRow style="grid-template-columns:repeat('+Math.min(3,plans.length)+',minmax(0,1fr))">'+plans.map(p=>{
   const off=p.mrp>p.price?Math.round((p.mrp-p.price)*100/p.mrp):0
   return '<button type=button class="planBtn'+(p.id===plan.id?' active':'')+'" data-plan="'+p.id+'">'+(off?'<em class=offTag>'+off+'% OFF</em>':'')+'<b>'+esc(p.label)+'</b><div class=priceLine><span>₹'+p.price+'</span>'+(p.mrp>p.price?'<s>₹'+p.mrp+'</s>':'')+'</div><small>'+p.days+' days'+(p.tag?' · '+esc(p.tag):'')+'</small></button>'
  }).join('')+'</div>'
- const couponHtml=proCfg?.hasCoupon?'<div class=couponRow><input id=couponInp placeholder="Have a promo code?" value="'+esc(appliedCoupon?.code||'')+'"><button type=button id=applyCouponBtn>'+(appliedCoupon?'✓ '+appliedCoupon.pct+'% OFF':'Apply')+'</button></div>':''
- const payArea=(upiId||customQr)
-  ?'<div class=upiBox><div class=upiTop><div class=qrCard>'+qrVisual+'<small class=qrAmt>Scan &amp; Pay ₹'+finalPrice+'</small></div><div class=upiMeta><b>Step 1 · Pay ₹'+finalPrice+' via any UPI app</b><small>GPay, PhonePe, Paytm, BHIM · 0% extra fee · No auto-debit</small><div class=upiBtns>'+(upiUrl?'<a class="upiPayLink primary" href="'+upiUrl+'">Pay ₹'+finalPrice+' in UPI App</a>':'')+(upiId?'<button type=button id=copyUpiBtn>Copy UPI ID</button>':'')+'</div>'+(upiId?'<code class=upiCode>UPI: '+esc(upiId)+'</code>':'')+'</div></div><form id=utrForm class=utrForm><label>Step 2 · Paste 12-Digit UPI UTR / Ref Number<input id=utrInput name=utr placeholder="e.g. 436512345678" minlength=10 maxlength=22 required autocomplete=off></label><button class=primary type=submit id=utrSubBtn style="width:100%;margin-top:10px">Submit ₹'+finalPrice+' UTR &amp; Activate Pro</button></form></div>'
-  :'<div class=upiBox><p class=muted style="margin:0">UPI ID is not set yet.'+(account?.admin?' Open <a href=/admin target=_blank style="color:var(--accent)">Owner Admin Dashboard → UPI &amp; QR</a> to add your UPI ID.':'')+'</p></div>'
- const hist=myPays.length?'<div class=payHist><h4>Your Payment Requests</h4>'+myPays.map(x=>'<div class=payRow><span><b>₹'+x.amount+'</b> · '+esc(x.plan)+' · UTR '+esc(x.utr)+'</span><span class="pstat '+x.status+'">'+esc(x.status)+'</span></div>').join('')+'</div>':''
 
- body.innerHTML='<h2 style="margin:0 0 4px">👑 SquadRoom Pro</h2><p class=muted style="margin:0 0 12px;font-size:13px">Unlock the full VIP experience · One-time UPI pass</p>'+offerHtml+trialHtml+perks+planBtns+couponHtml+payArea+hist
+ const couponHtml=(proCfg?.hasCoupon&&!isTrialSel)?'<div class=couponRow><input id=couponInp placeholder="Have a promo code?" value="'+esc(appliedCoupon?.code||'')+'"><button type=button id=applyCouponBtn>'+(appliedCoupon?'✓ '+appliedCoupon.pct+'% OFF':'Apply')+'</button></div>':''
+
+ const payArea=(upiId||customQr)
+  ?'<div class=payCard><div class=paySteps><span class=stOn><b>1</b> Pay ₹'+finalPrice+' UPI</span><i>→</i><span><b>2</b> Enter UTR</span><i>→</i><span><b>3</b> Pro Active</span></div><div class=upiTop><div class=qrCard>'+qrVisual+'<small class=qrAmt>₹'+finalPrice+' · '+esc(plan.label)+'</small></div><div class=upiMeta><b>Scan QR or tap UPI App</b><div class=upiApps><span>GPay</span><span>PhonePe</span><span>Paytm</span><span>BHIM</span></div><div class=upiBtns>'+(upiUrl?'<a class="upiPayLink primary" href="'+upiUrl+'">Pay ₹'+finalPrice+' Now ↗</a>':'')+(upiId?'<button type=button id=copyUpiBtn>Copy UPI ID</button>':'')+'</div>'+(upiId?'<code class=upiCode>'+esc(upiId)+'</code>':'')+'<small class=trustNote>🔒 Direct UPI · 0% fee · Zero auto-debit</small></div></div><form id=utrForm class=utrForm><label>Enter 12-Digit UPI UTR / Reference No.<input id=utrInput name=utr placeholder="e.g. 436512345678 (from payment receipt)" minlength=10 maxlength=22 required autocomplete=off></label><button class="primary paySubBtn" type=submit id=utrSubBtn>Verify ₹'+finalPrice+' Payment &amp; Unlock Pro</button></form></div>'
+  :'<div class=payCard><p class=muted style="margin:0">UPI ID is not configured yet.'+(account?.admin?' Open <a href=/admin target=_blank style="color:var(--accent)">Owner Admin Dashboard → UPI &amp; QR</a> to set your UPI ID.':'')+'</p></div>'
+
+ const hist=myPays.length?'<div class=payHist><h4>Your Payment Status</h4>'+myPays.map(x=>'<div class=payRow><span><b>₹'+x.amount+'</b> · '+esc(x.plan)+' · UTR '+esc(x.utr)+'</span><span class="pstat '+x.status+'">'+esc(x.status)+'</span></div>').join('')+'</div>':''
+
+ body.innerHTML=heroHtml+perks+trialCard+planBtns+couponHtml+payArea+hist
  body.querySelectorAll('[data-plan]').forEach(b=>b.onclick=()=>{selPlan=b.dataset.plan;renderProModal(myPays)})
  if($('modalTrialBtn'))on('modalTrialBtn',startFreeTrial)
  if($('applyCouponBtn'))on('applyCouponBtn',async()=>{
@@ -1398,11 +1536,11 @@ function renderProModal(myPays=[]){
   const utr=$('utrInput').value.trim(),btn=$('utrSubBtn')
   btn.disabled=true;btn.textContent='Submitting…'
   try{
-   const res=await fetch('/pro/submit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({plan:plan.id,utr,coupon:appliedCoupon?.code||''})})
+   const res=await fetch('/pro/submit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({plan:plan.id,utr,coupon:isTrialSel?'':(appliedCoupon?.code||'')})})
    const r=await res.json();if(r.error)throw Error(r.error)
    toast('UTR submitted! Pro activates as soon as verified.')
    openProModal()
-  }catch(err){toast(err.message);btn.disabled=false;btn.textContent='Submit ₹'+finalPrice+' UTR & Activate Pro'}
+  }catch(err){toast(err.message);btn.disabled=false;btn.textContent='Verify ₹'+finalPrice+' Payment & Unlock Pro'}
  }
 }
 on('proClose',()=>$('proModal').close())
@@ -1432,7 +1570,7 @@ function cinemaFeed(who,txt){
 }
 function watch(a){
  if(!a.children.length){
-  a.innerHTML='<h2>Watch party</h2><p>Upload a movie, paste a YouTube or MP4 link, or sync a local file in original quality.</p><div id=filmName></div><div id=playerBox hidden><video id=movie controls playsinline webkit-playsinline hidden></video><div id=ytWrap hidden><div id=ytPlayer></div></div><div id=localPrompt hidden><p id=localPromptTxt></p><button type=button id=pickLocalMatch class=primary>📁 Pick Same Local Movie</button></div><div id=cinemaOverlay></div><div id=cinemaBar><button type=button id=exitCinema>✕ Exit</button><button type=button id=cinemaChat>💬 Chat</button><button type=button id=cinemaReact>❤️</button></div><button type=button id=tapSync class=primary hidden>Tap to Sync &amp; Play</button></div><div id=watchCtrls class="row wrap" hidden><button type=button id=align class=glassBtn>⟳ Sync now</button><select id=speed aria-label="Playback speed"><option value="0.5">0.5x</option><option value="1" selected>1x</option><option value="1.25">1.25x</option><option value="1.5">1.5x</option><option value="2">2x</option></select><button type=button id=fullBtn class=glassBtn>⛶ Cinema Full</button><button type=button id=nextQBtn class=glassBtn hidden>⏭ Next</button></div><form id=ytForm class=ytbar><input id=ytInput placeholder="Paste YouTube or direct MP4 link…" autocomplete=off><div class=ytActs><button class=primary type=submit>▶ Play</button><button type=button id=addQBtn class=glassBtn>+ Queue</button></div></form><div id=queueBox hidden></div><div class=watchUploads><button type=button id=pickFile class=upload>☁️ Upload Movie (1 GB)</button><button type=button id=pickLocal class="upload ghostUpload">📁 Local File Sync (4K)</button></div><input id=file type=file accept="video/*,audio/*,.mp4,.mkv,.webm,.mov,.mp3,.m4a" style="position:fixed;top:-9999px;opacity:0"><input id=localFile type=file accept="video/*,audio/*,.mp4,.mkv,.webm,.mov,.mp3,.m4a" style="position:fixed;top:-9999px;opacity:0"><small id=progress>MP4, WebM, MKV, MP3 or M4A · Synced in real time</small>'
+  a.innerHTML='<h2>Watch party</h2><p>Upload a movie, paste a YouTube or MP4 link, or sync a local file in original quality.</p><div id=filmName></div><div id=playerBox hidden><video id=movie controls playsinline webkit-playsinline hidden></video><div id=ytWrap hidden><div id=ytPlayer></div></div><div id=localPrompt hidden><p id=localPromptTxt></p><button type=button id=pickLocalMatch class=primary>📁 Pick Same Local Movie</button></div><div id=cinemaOverlay></div><div id=cinemaBar><button type=button id=exitCinema>✕ Exit</button><button type=button id=cinemaChat>💬 Chat</button><button type=button id=cinemaReact>❤️</button></div><button type=button id=tapSync class=primary hidden>Tap to Sync &amp; Play</button></div><div id=watchCtrls class="row wrap" hidden><button type=button id=align class=glassBtn>⟳ Sync now</button><select id=speed aria-label="Playback speed"><option value="0.5">0.5x</option><option value="1" selected>1x</option><option value="1.25">1.25x</option><option value="1.5">1.5x</option><option value="2">2x</option></select><button type=button id=ambiBtn class=glassBtn>✨ Ambilight</button><button type=button id=fullBtn class=glassBtn>⛶ Cinema Full</button><button type=button id=nextQBtn class=glassBtn hidden>⏭ Next</button></div><form id=ytForm class=ytbar><input id=ytInput placeholder="Paste YouTube or direct MP4 link…" autocomplete=off><div class=ytActs><button class=primary type=submit>▶ Play</button><button type=button id=addQBtn class=glassBtn>+ Queue</button></div></form><div id=queueBox hidden></div><div class=watchUploads><button type=button id=pickFile class=upload>☁️ Upload Movie (1 GB)</button><button type=button id=pickLocal class="upload ghostUpload">📁 Local File Sync (4K)</button></div><input id=file type=file accept="video/*,audio/*,.mp4,.mkv,.webm,.mov,.mp3,.m4a" style="position:fixed;top:-9999px;opacity:0"><input id=localFile type=file accept="video/*,audio/*,.mp4,.mkv,.webm,.mov,.mp3,.m4a" style="position:fixed;top:-9999px;opacity:0"><small id=progress>MP4, WebM, MKV, MP3 or M4A · Synced in real time</small>'
   const input=$('file'),lInput=$('localFile'),label=$('progress')
   $('pickFile').onclick=()=>input.click()
   $('pickLocal').onclick=()=>lInput.click()
@@ -1449,6 +1587,12 @@ function watch(a){
    try{await api('queueAdd',{url:u});$('ytInput').value='';gainXP(5);toast('Added to playlist queue!');await sync()}catch(err){toast(err.message)}
   }
   $('nextQBtn').onclick=()=>send('queueNext')
+  $('ambiBtn').onclick=()=>{
+   if(!account?.pro&&!s.people[0]?.pro){toast('Cinema Ambilight unlocks with SquadRoom Pro!');return openProModal()}
+   const on=$('playerBox').classList.toggle('ambilight')
+   $('ambiBtn').textContent=on?'✨ Ambilight: ON':'✨ Ambilight'
+   toast(on?'Cinema Ambilight Glow ON':'Ambilight OFF')
+  }
   $('fullBtn').onclick=()=>{
    const box=$('playerBox')
    const on=box.classList.toggle('theater')
@@ -1742,16 +1886,61 @@ $('chat').onsubmit=async e=>{
 }
 on('imgModalClose',()=>$('imgModal').close())
 $('imgModal').onclick=e=>{if(e.target===$('imgModal'))$('imgModal').close()}
-function tone(n){if(!audio)return;[0,1,2,3].forEach(j=>{let t=audio.currentTime+j*.105,o=audio.createOscillator(),a=audio.createGain();o.type=['sine','triangle','square','sawtooth','sine','triangle'][n];o.frequency.value=[[440,554,659,880],[330,260,196,130],[660,330,660,330],[90,85,60,55],[880,1175,1568,2093],[400,440,400,600]][n][j];a.gain.setValueAtTime(.05,t);a.gain.exponentialRampToValueAtTime(.0001,t+.16);o.connect(a).connect(audio.destination);o.start(t);o.stop(t+.18)})}
+function tone(n){
+ if(!audio)return
+ if(n>=6){
+  const t0=audio.currentTime
+  if(n===6||n===8){
+   // Applause / Crowd Cheer noise bursts
+   const len=Math.floor(audio.sampleRate*(n===8?1.0:0.85)),buf=audio.createBuffer(1,len,audio.sampleRate),ch=buf.getChannelData(0)
+   for(let i=0;i<len;i++)ch[i]=(Math.random()*2-1)*Math.sin(Math.PI*i/len)*(n===8?.16:.11)*(0.6+0.4*Math.sin(i/(n===8?900:350)))
+   const src=audio.createBufferSource();src.buffer=buf
+   const flt=audio.createBiquadFilter();flt.type='bandpass';flt.frequency.value=n===8?950:1400
+   src.connect(flt).connect(audio.destination);src.start(t0);return
+  }
+  const seqs={
+   7:{t:'triangle',f:[160,170,180,190,210,240,320,520],d:.07},
+   9:{t:'sine',f:[130,98,74,55],d:.16},
+   10:{t:'triangle',f:[520,660,520,660,480,620],d:.085},
+   11:{t:'sawtooth',f:[720,420,180,75],d:.11}
+  }
+  const q=seqs[n]||seqs[7]
+  q.f.forEach((fr,j)=>{const t=t0+j*q.d,o=audio.createOscillator(),g=audio.createGain();o.type=q.t;o.frequency.value=fr;g.gain.setValueAtTime(.07,t);g.gain.exponentialRampToValueAtTime(.0001,t+q.d+.08);o.connect(g).connect(audio.destination);o.start(t);o.stop(t+q.d+.1)})
+  return
+ }
+ [0,1,2,3].forEach(j=>{let t=audio.currentTime+j*.105,o=audio.createOscillator(),a=audio.createGain();o.type=['sine','triangle','square','sawtooth','sine','triangle'][n];o.frequency.value=[[440,554,659,880],[330,260,196,130],[660,330,660,330],[90,85,60,55],[880,1175,1568,2093],[400,440,400,600]][n][j];a.gain.setValueAtTime(.05,t);a.gain.exponentialRampToValueAtTime(.0001,t+.16);o.connect(a).connect(audio.destination);o.start(t);o.stop(t+.18)})
+}
+let lastEntryId=''
+function showVipEntry(en){
+ if(!en||!en.id||lastEntryId===en.id||s.now-en.t>7000)return
+ lastEntryId=en.id
+ tone(4)
+ const old=document.querySelector('.vipEntry');if(old)old.remove()
+ const el=document.createElement('div');el.className='vipEntry glass'
+ el.innerHTML=avatarHtml({photo:en.photo,avatar:en.avatar,name:en.name,pro:true,frame:en.frame||'gold'},'miniAv')+'<div><b>👑 '+esc(en.name)+' entered the room</b>'+(en.vibe?'<small>'+esc(en.vibe)+'</small>':'')+'</div>'
+ document.body.append(el)
+ setTimeout(()=>{el.classList.add('out');setTimeout(()=>el.remove(),400)},3600)
+}
+const roomAmbs=[['default','🎨 Ambience'],['cinema','🎬 Cinema'],['aurora','🌌 Aurora'],['sunset','🌅 Sunset'],['obsidian','🖤 Obsidian']]
+on('ambBtn',()=>{
+ if(!account?.pro){toast('Host Room Ambience unlocks with SquadRoom Pro!');return openProModal()}
+ const cur=roomAmbs.findIndex(x=>x[0]===(s?.ambience||'default'))
+ const next=roomAmbs[(cur+1)%roomAmbs.length]
+ send('ambience',next[0]);toast('Room Ambience: '+next[1])
+})
 function render(){
  const host=s.me===s.people[0]?.key,m=modes.indexOf(s.mode)
  $('lock').hidden=!host;$('lock').textContent=s.locked?'Unlock':'Lock';$('choose').disabled=!host;$('choose').value=s.mode
+ if($('ambBtn')){$('ambBtn').hidden=!host;const am=roomAmbs.find(x=>x[0]===(s.ambience||'default'))||roomAmbs[0];$('ambBtn').textContent=am[1]}
+ document.body.dataset.amb=s.ambience||'default'
+ showVipEntry(s.entry)
  renderModeStrip(host,m);renderPoll(host)
- const pKey=host+':'+s.people.map(p=>p.key+p.name+(p.photo||'')+(p.pro?1:0)).join('|')
+ const pKey=host+':'+s.people.map(p=>p.key+p.name+(p.photo||'')+(p.pro?1:0)+(p.frame||'')+(p.vibe||'')).join('|')
  if($('people').dataset.pk!==pKey){
   $('people').dataset.pk=pKey
-  $('people').innerHTML=s.people.map((p,i)=>'<span class=pchip>'+avatarHtml(p,'miniAv')+'<span>'+esc(p.name)+proTag(p)+(i?'':' ♛')+'</span>'+(host&&i?'<button data-remove="'+p.key+'">×</button>':'')+'</span>').join('')
-  $('people').querySelectorAll('button').forEach(b=>b.onclick=()=>{if(confirm('Remove this person from the room?'))send('remove',b.dataset.remove)})
+  $('people').innerHTML=s.people.map((p,i)=>'<span class=pchip data-mpk="'+p.key+'" title="Tap to view profile">'+avatarHtml(p,'miniAv')+'<span>'+nameHtml(p)+(i?'':' ♛')+(p.vibe?' <em class=vibeMini>'+esc(p.vibe)+'</em>':'')+'</span>'+(host&&i?'<button data-remove="'+p.key+'">×</button>':'')+'</span>').join('')
+  $('people').querySelectorAll('[data-mpk]').forEach(el=>el.onclick=e=>{if(e.target.closest('button'))return;const u=s.people.find(x=>x.key===el.dataset.mpk);if(u)showMiniProfile(u)})
+  $('people').querySelectorAll('button').forEach(b=>b.onclick=e=>{e.stopPropagation();if(confirm('Remove this person from the room?'))send('remove',b.dataset.remove)})
  }
  const msgs=$('msgs'),latest=s.chat.at(-1)
  if(latest&&latest.t!==lastChat){if(!chatOpen&&latest.key!==s.me)$('dot').hidden=false;cinemaFeed(latest.name,latest.text||(latest.img?'📷 Sent a photo':''));lastChat=latest.t}
@@ -1763,8 +1952,9 @@ function render(){
    const rep=x.reply?'<div class=mRep><b>'+esc(x.reply.name)+'</b> '+esc(x.reply.text)+'</div>':''
    const pic=x.img?'<img class=mImg src="'+x.img+'" alt="Shared photo" loading=lazy>':''
    const txt=x.text?'<span class=mTxt>'+esc(x.text)+'</span>':''
-   return '<div class="mbub'+(mine?' mine':'')+'" data-cidx="'+idx+'">'+rep+'<div class=mMeta><span class=mSender>'+avatarHtml(x,'chatAv')+'<b>'+esc(x.name)+proTag(x)+'</b></span><button type=button class=mRepBtn data-ridx="'+idx+'" title="Reply">↩</button></div>'+pic+txt+'</div>'
+   return '<div class="mbub'+(mine?' mine':'')+'" data-cidx="'+idx+'">'+rep+'<div class=mMeta><span class=mSender data-cmk="'+x.key+'">'+avatarHtml(x,'chatAv')+'<b>'+nameHtml(x)+'</b>'+(x.vibe?'<em class=vibeMini>'+esc(x.vibe)+'</em>':'')+'</span><button type=button class=mRepBtn data-ridx="'+idx+'" title="Reply">↩</button></div>'+pic+txt+'</div>'
   }).join('')||'<small class=muted>Say hello or drop a photo for your squad!</small>'
+  msgs.querySelectorAll('[data-cmk]').forEach(el=>el.onclick=e=>{e.stopPropagation();const u=s.people.find(p=>p.key===el.dataset.cmk);if(u)showMiniProfile(u)})
   msgs.querySelectorAll('[data-ridx]').forEach(b=>b.onclick=e=>{
    e.stopPropagation();const m=s.chat[+b.dataset.ridx];if(m)setReply(m.name,m.text||'📷 Photo')
   })
@@ -1790,9 +1980,9 @@ function render(){
  out=q?'<small>Question '+(s.q+1)+' / '+questions.length+'</small><h3>'+q[0]+'</h3>'+q.slice(1,4).map((v,i)=>'<button data-answer="'+i+'" '+(done?'disabled':'')+'>'+v+(done&&i===q[4]?' ✓':'')+'</button>').join('')+(host?'<button data-next>Next →</button>':''):'<h2>Final scores</h2>'
  out+='<p>'+s.people.map(p=>esc(p.name)+' '+(s.scores[p.key]||0)).join(' • ')+'</p>'}
  if(m===3)out='<h2>'+esc(s.prompt||'Pick a card')+'</h2>'+['Truth','Dare','Skip'].map((v,i)=>'<button data-card="'+i+'">'+v+'</button>').join('')
- if(m===4)out=['Victory','Oops','Alarm','Buzz','Magic','Boing'].map((v,i)=>'<button data-sound="'+i+'">'+v+'</button>').join('')
+ if(m===4)out='<div class=sbWrap>'+['🏆 Victory','😅 Oops','🚨 Alarm','⚡ Buzz','✨ Magic','🏀 Boing'].map((v,i)=>'<button data-sound="'+i+'">'+v+'</button>').join('')+'</div><div class=sbVipHead>👑 VIP Pro Soundboard</div><div class=sbWrap>'+['👏 Applause','🥁 Drumroll','🎉 Cheer','🎬 Bass Drop','😂 Laugh','🎤 Mic Drop'].map((v,i)=>'<button class=vipSbBtn data-sound="'+(i+6)+'">'+v+(account?.pro?'':' 🔒')+'</button>').join('')+'</div>'
  if(m<5){
- if(a.dataset.out!==out||!a.children.length){a.dataset.out=out;a.innerHTML=out;a.querySelectorAll('button').forEach(b=>b.onclick=()=>{let [op,v]=Object.entries(b.dataset)[0];send(op,op==='answer'?{i:+v,q:s.q}:+v)})}}
+ if(a.dataset.out!==out||!a.children.length){a.dataset.out=out;a.innerHTML=out;a.querySelectorAll('button').forEach(b=>b.onclick=()=>{let [op,v]=Object.entries(b.dataset)[0];if(op==='sound'&&+v>=6&&!account?.pro){toast('VIP Soundboard unlocks with SquadRoom Pro!');return openProModal()}send(op,op==='answer'?{i:+v,q:s.q}:+v)})}}
  if(m===5)watch(a)
  if(m===6){
  if(!a.children.length){a.innerHTML='<p>Draw a clue. Friends guess in chat.</p><canvas id=pad width=600 height=320></canvas>';let c=$('pad'),points
@@ -1812,19 +2002,19 @@ function renderStage(a,host){
  const amWaiting=q.some(x=>x.key===s.me)
  const viewers=s.people.filter(p=>!seats.includes(p.key))
  const title=s.stageTitle||(s.people[0]?.name+"'s Live Group")
- const key=JSON.stringify({seats,q,p:s.people.map(x=>[x.key,x.name,x.avatar,x.photo||'',!!x.pro,!!x.call]),sl:s.seatLocked,pub:s.isPublic,title,host,me:s.me})
+ const key=JSON.stringify({seats,q,p:s.people.map(x=>[x.key,x.name,x.avatar,x.photo||'',!!x.pro,x.frame||'',x.vibe||'',!!x.call]),sl:s.seatLocked,pub:s.isPublic,title,host,me:s.me})
  if(a.dataset.stageKey===key)return
  a.dataset.stageKey=key
  const seatHtml=seats.map((k,i)=>{
   const u=k?s.people.find(x=>x.key===k):null
   if(!u)return '<div class="seat empty"><div class=sAv>'+(s.seatLocked?'🔒':'🪑')+'</div><b>Seat '+(i+1)+'</b><small>'+(s.seatLocked?'Locked':'Empty')+'</small></div>'
   const isAdm=i===0
-  return '<div class="seat occupied'+(u.call?' live':'')+'"><div class=sAv>'+avatarHtml(u,'seatAvImg')+'</div><b>'+(isAdm?'👑 ':'')+esc(u.name)+proTag(u)+(u.key===s.me?' (You)':'')+'</b><small>'+(u.call?'🎙️ On Call':'Seated')+'</small>'+(host&&!isAdm?'<div class=sBtns><button data-skick="'+u.key+'">Remove</button><button class=danger data-sban="'+u.key+'">Block</button></div>':'')+'</div>'
+  return '<div class="seat occupied'+(u.call?' live':'')+'" data-smpk="'+u.key+'"><div class=sAv>'+avatarHtml(u,'seatAvImg')+'</div><b>'+(isAdm?'👑 ':'')+nameHtml(u)+(u.key===s.me?' (You)':'')+'</b>'+(u.vibe?'<span class=vibeMini>'+esc(u.vibe)+'</span>':'')+'<small>'+(u.call?'🎙️ On Call':'Seated')+'</small>'+(host&&!isAdm?'<div class=sBtns><button data-skick="'+u.key+'">Remove</button><button class=danger data-sban="'+u.key+'">Block</button></div>':'')+'</div>'
  }).join('')
  const adminBar=host?'<div class=adminBar><button id=sLockBtn>'+(s.seatLocked?'🔓 Unlock Seats':'🔒 Lock Seats')+'</button><button id=sPubBtn>'+(s.isPublic?'🌐 Public Group':'🔒 Private Group')+'</button><button id=sTitleBtn>✏️ Topic</button></div>':''
  const userBar=!host?(mySeat>0?'<div class=stageAct><button id=sStepDown>Step Down from Seat</button></div>':amWaiting?'<div class=stageAct><span class=waitBadge>✋ Waiting for Admin approval…</span><button id=sCancelReq>Cancel Request</button></div>':'<div class=stageAct><button id=sReqBtn class=primary'+(s.seatLocked?' disabled':'')+'>'+(s.seatLocked?'🔒 Seats Locked':'✋ Request Seat')+'</button></div>'):''
  const queueHtml=host&&q.length?'<div class=queueBox><h4>✋ Waiting for Seat ('+q.length+')</h4>'+q.map(x=>'<div class=qrow><span class=qUser>'+avatarHtml(x,'miniAv')+esc(x.name)+proTag(x)+'</span><div><button class=primary data-sapprove="'+x.key+'">Seat</button><button data-sreject="'+x.key+'">✕</button><button class=danger data-sban="'+x.key+'">Block</button></div></div>').join('')+'</div>':''
- const viewHtml='<div class=viewerBox><h4>👁️ Watching ('+viewers.length+')</h4><div class=vlist>'+(viewers.length?viewers.map(v=>'<span class=vchip>'+avatarHtml(v,'miniAv')+'<span>'+esc(v.name)+proTag(v)+'</span>'+(host?'<button data-sapprove="'+v.key+'" title="Give Seat">+Seat</button><button class=danger data-sban="'+v.key+'" title="Block">🚫</button>':'')+'</span>').join(''):'<small class=muted>No audience waiting right now</small>')+'</div></div>'
+ const viewHtml='<div class=viewerBox><h4>👁️ Watching ('+viewers.length+')</h4><div class=vlist>'+(viewers.length?viewers.map(v=>'<span class=vchip data-smpk="'+v.key+'">'+avatarHtml(v,'miniAv')+'<span>'+nameHtml(v)+'</span>'+(host?'<button data-sapprove="'+v.key+'" title="Give Seat">+Seat</button><button class=danger data-sban="'+v.key+'" title="Block">🚫</button>':'')+'</span>').join(''):'<small class=muted>No audience waiting right now</small>')+'</div></div>'
  a.innerHTML='<div class=stageHead><h2>'+esc(title)+'</h2><div class=stageStats><span>👁️ '+s.people.length+' Watching</span><span>🎙️ '+seatedCount+'/6 Seats</span><span>✋ '+q.length+' Waiting</span><span>'+(s.isPublic?'🌐 Public':'🔒 Private')+'</span></div></div>'+adminBar+'<div class=seatGrid>'+seatHtml+'</div>'+userBar+queueHtml+viewHtml
  if($('sLockBtn'))$('sLockBtn').onclick=()=>send('seatLock')
  if($('sPubBtn'))$('sPubBtn').onclick=()=>send('publicToggle')
@@ -1835,6 +2025,7 @@ function renderStage(a,host){
  a.querySelectorAll('[data-sapprove]').forEach(b=>b.onclick=()=>send('seatApprove',{key:b.dataset.sapprove}))
  a.querySelectorAll('[data-sreject]').forEach(b=>b.onclick=()=>send('seatReject',b.dataset.sreject))
  a.querySelectorAll('[data-skick]').forEach(b=>b.onclick=()=>send('seatKick',b.dataset.skick))
+ a.querySelectorAll('[data-smpk]').forEach(el=>el.onclick=e=>{if(e.target.closest('button'))return;const u=s.people.find(x=>x.key===el.dataset.smpk);if(u)showMiniProfile(u)})
  a.querySelectorAll('[data-sban]').forEach(b=>b.onclick=()=>{if(confirm('Block this user from the group?'))send('remove',b.dataset.sban)})
 }
 function paint(arr){let g=$('pad').getContext('2d');g.strokeStyle='#38215c';g.lineWidth=4;g.beginPath();for(let i=0;i<arr.length;i+=2)g.lineTo(arr[i],arr[i+1]);g.stroke()}
@@ -2028,7 +2219,7 @@ function stop(){
  clearBackup();$('notice').close();$('minimize').textContent='↙';$('minimize').setAttribute('aria-label','Minimize call');hadPeer=false;invitedAt=0;tired=false;epoch++;joining=false;sid='';started=0;pinned='';muted=false;facing='user'
  for(const entry of peers.values())entry.pc.close()
  peers.clear();seen.clear();release(local);release(sharing);local=sharing=null
- stage.replaceChildren();calls.hidden=true;setHudOff(false);calls.classList.remove('mini','screenMode','fillMode','noCams');screenFill=hideCams=false;clearTimeout(hudTimer);if(document.fullscreenElement)document.exitFullscreen().catch(()=>{});try{screen.orientation?.unlock?.()}catch{};$('incoming').hidden=true
+ voiceFxIdx=0;if($('vfxBtn'))$('vfxBtn').textContent='🎙️ Voice FX';stage.replaceChildren();calls.hidden=true;setHudOff(false);calls.classList.remove('mini','screenMode','fillMode','noCams');screenFill=hideCams=false;clearTimeout(hudTimer);if(document.fullscreenElement)document.exitFullscreen().catch(()=>{});try{screen.orientation?.unlock?.()}catch{};$('incoming').hidden=true
  document.body.classList.remove('talking','compact');wake?.release().catch(()=>{});wake=null;bgKeepAlive(false);calls.style.cssText='';setStatusBar()
  $('unblock').hidden=true;$('moreTools').hidden=true
 }
@@ -2072,17 +2263,36 @@ function buttons(){
  $('share').lastElementChild.textContent=sharing?'Stop share':'Share'
  $('flip').hidden=!getCam();$('camera').disabled=false
 }
-let mixCtx=null,mixTrack=null
+let mixCtx=null,mixTrack=null,voiceFxIdx=0
+const voiceFxList=[['none','🎙️ Voice FX'],['bass','🎙️ Studio Bass'],['radio','📻 Radio'],['robot','🤖 Robot'],['echo','🔊 Echo']]
 function outAudio(){
  const mic=local?.getAudioTracks()[0]||null
  const sys=sharing?.getAudioTracks()[0]||null
- if(!sys){if(mixCtx){mixCtx.close().catch(()=>{});mixCtx=null;mixTrack=null}return mic}
+ const fx=account?.pro?voiceFxList[voiceFxIdx][0]:'none'
+ if(!sys&&fx==='none'){if(mixCtx){mixCtx.close().catch(()=>{});mixCtx=null;mixTrack=null}return mic}
  try{
   if(mixCtx)mixCtx.close().catch(()=>{})
   mixCtx=new (window.AudioContext||window.webkitAudioContext)()
   const dest=mixCtx.createMediaStreamDestination()
-  if(mic)mixCtx.createMediaStreamSource(new MediaStream([mic])).connect(dest)
-  mixCtx.createMediaStreamSource(new MediaStream([sys])).connect(dest)
+  if(mic){
+   const src=mixCtx.createMediaStreamSource(new MediaStream([mic]))
+   if(fx==='bass'){
+    const f=mixCtx.createBiquadFilter();f.type='lowshelf';f.frequency.value=220;f.gain.value=10
+    src.connect(f).connect(dest)
+   }else if(fx==='radio'){
+    const f=mixCtx.createBiquadFilter();f.type='bandpass';f.frequency.value=1350;f.Q.value=2.4
+    src.connect(f).connect(dest)
+   }else if(fx==='robot'){
+    const g=mixCtx.createGain(),osc=mixCtx.createOscillator(),mg=mixCtx.createGain()
+    osc.frequency.value=55;mg.gain.value=0.5;osc.connect(mg).connect(g.gain);osc.start()
+    src.connect(g).connect(dest)
+   }else if(fx==='echo'){
+    const dl=mixCtx.createDelay();dl.delayTime.value=0.22
+    const fb=mixCtx.createGain();fb.gain.value=0.35
+    src.connect(dest);src.connect(dl).connect(fb).connect(dl);dl.connect(dest)
+   }else src.connect(dest)
+  }
+  if(sys)mixCtx.createMediaStreamSource(new MediaStream([sys])).connect(dest)
   mixTrack=dest.stream.getAudioTracks()[0]
   return mixTrack
  }catch{return sys||mic}
@@ -2368,7 +2578,7 @@ function drawPeople(people){
   img.hidden=!(fallback&&p.call.camera&&img.src)
   const faceEl=tile.querySelector('.face')
   const hasLiveVid=stream?.getVideoTracks().some(t=>t.readyState==='live')
-  const fKey=isScr?'scr':(p.photo||face(p));if(faceEl.dataset.fk!==fKey){faceEl.dataset.fk=fKey;if(isScr)faceEl.textContent='🖥️';else if(p.photo)faceEl.innerHTML='<img class="callDp'+(p.pro?' proRing':'')+'" src="'+esc(p.photo)+'" referrerpolicy=no-referrer alt="" onerror="this.outerHTML=\''+esc(face(p))+'\'">';else faceEl.textContent=face(p)}
+  const fKey=isScr?'scr':(p.photo||face(p));if(faceEl.dataset.fk!==fKey){faceEl.dataset.fk=fKey;if(isScr)faceEl.textContent='🖥️';else if(p.photo)faceEl.innerHTML='<img class="callDp'+frameCls(p)+'" src="'+esc(p.photo)+'" referrerpolicy=no-referrer alt="" onerror="this.outerHTML=\''+esc(face(p))+'\'">';else faceEl.textContent=face(p)}
   faceEl.hidden=isScr?!!hasLiveVid:(!img.hidden||!!(p.call.camera&&hasLiveVid))
   v.style.objectFit=isScr?(screenFill?'cover':'contain'):'cover'
   tile.querySelector('b').textContent=isScr?(p.name+(mine?' (You)':'')+' · Screen'):(p.name+(mine?' · You':'')+(p.call.muted?' · Muted':''))
@@ -2516,16 +2726,49 @@ on('install',async()=>{if(installPrompt){await installPrompt.prompt();installPro
 if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js').catch(()=>{})
 on('nativeShare',async()=>{const url=location.origin+'/#'+room;try{if(navigator.share)await navigator.share({title:'Join SquadRoom',url});else $('copy').click()}catch{}})
 $('nativeShare').hidden=!navigator.share
-const reactions=['❤️','😂','🔥','👏','🎉','👍']
-$('reactions').innerHTML=reactions.map((v,i)=>'<button aria-label="React '+v+'" data-i="'+i+'">'+v+'</button>').join('')
-$('reactions').onclick=e=>{if(e.target.dataset.i)send('react',+e.target.dataset.i)}
+const reactions=['❤️','😂','🔥','👏','🎉','👍','👑','🎊','🔥','💎','🚀','🍿']
+const vipLabels=['Crown Rain','Confetti','Firestorm','Diamond','Rocket','Popcorn']
+function renderReactionsBar(){
+ const base=reactions.slice(0,6).map((v,i)=>'<button type=button aria-label="React '+v+'" data-i="'+i+'">'+v+'</button>').join('')
+ const vip=reactions.slice(6).map((v,i)=>'<button type=button class=vipReactBtn title="VIP '+vipLabels[i]+'" data-i="'+(i+6)+'">'+v+'</button>').join('')
+ $('reactions').innerHTML=base+'<span class=reactSep></span>'+vip
+}
+renderReactionsBar()
+$('reactions').onclick=e=>{
+ const b=e.target.closest('[data-i]');if(!b)return
+ const idx=+b.dataset.i
+ if(idx>=6&&!account?.pro){toast('VIP Mega Screen Reactions unlock with SquadRoom Pro!');return openProModal()}
+ send('react',idx)
+}
+function spawnMegaBurst(em){
+ const wrap=document.createElement('div');wrap.className='megaBurst'
+ for(let k=0;k<18;k++){
+  const sp=document.createElement('span')
+  sp.textContent=em
+  sp.style.left=(6+Math.random()*88)+'vw'
+  sp.style.animationDelay=(Math.random()*0.45)+'s'
+  sp.style.fontSize=(22+Math.random()*22)+'px'
+  wrap.append(sp)
+ }
+ document.body.append(wrap)
+ setTimeout(()=>wrap.remove(),2300)
+}
 function burst(){
  const r=s.reaction
  if(!r||lastReaction===r.t||s.now-r.t>3500)return
  lastReaction=r.t
- const el=document.createElement('div');el.className='pop';el.textContent=reactions[r.i]+' '+r.name
- document.body.append(el);setTimeout(()=>el.remove(),2100)
+ const em=reactions[r.i]||'✨'
+ const el=document.createElement('div');el.className='pop'+(r.vip?' vipPop':'');el.textContent=(r.vip?'👑 ':'')+em+' '+r.name
+ document.body.append(el);setTimeout(()=>el.remove(),2300)
+ if(r.vip)spawnMegaBurst(em)
 }
+on('vfxBtn',async()=>{
+ if(!account?.pro){toast('Live Call Voice FX unlocks with SquadRoom Pro!');return openProModal()}
+ voiceFxIdx=(voiceFxIdx+1)%voiceFxList.length
+ $('vfxBtn').textContent=voiceFxList[voiceFxIdx][1]
+ toast('Voice FX: '+voiceFxList[voiceFxIdx][1])
+ if(local)await publish()
+})
 
 // ✨ 4 Live Studio Camera Filters (Pro Perk) & In-Call Quick Emoji Reactions
 const camFilters=[['','✨ Filters'],['glowCam','✨ Soft Glow'],['warmCam','🎬 Warm Cinema'],['vividCam','🌈 Vivid HD'],['noirCam','🎞️ B&W Noir']]
@@ -2538,7 +2781,7 @@ on('glowBtn',()=>{
  $('glowBtn').textContent=camFilters[filterIdx][1]
  toast(filterIdx?'Camera Filter: '+camFilters[filterIdx][1]:'Camera Filter: Normal')
 })
-$('callReacts').innerHTML=reactions.map((v,i)=>'<button type=button data-cri="'+i+'">'+v+'</button>').join('')
+$('callReacts').innerHTML=reactions.slice(0,6).map((v,i)=>'<button type=button data-cri="'+i+'">'+v+'</button>').join('')
 $('callReacts').onclick=e=>{const b=e.target.closest('[data-cri]');if(b){send('react',+b.dataset.cri);$('moreTools').hidden=true}}
 
 // 💬 Quick Emoji Strip in Room Chat
@@ -3255,16 +3498,185 @@ dialog#proModal{max-height:92dvh;overflow-y:auto}
 #stage.vividCam .person:not(.isShare) video{filter:saturate(1.38) contrast(1.08) brightness(1.03)}
 #stage.noirCam .person:not(.isShare) video{filter:grayscale(1) contrast(1.18) brightness(1.04)}
 
+
+/* === v16 FINAL: SMART LIQUID GLASS, NATIVE MOTION, LIVE THEMES, VIP SOCIAL PRO & FINTECH UPI === */
+/* 1. Sticky Glass App Bar & Real Native Chrome */
+header{
+ position:sticky!important;top:0;z-index:22;
+ background:color-mix(in srgb,var(--bg) 78%,transparent)!important;
+ backdrop-filter:blur(18px) saturate(175%)!important;-webkit-backdrop-filter:blur(18px) saturate(175%)!important;
+ border-bottom:1px solid transparent!important;transition:border-color .22s ease,box-shadow .22s ease;
+}
+body.scrolled header{border-bottom-color:var(--line)!important;box-shadow:0 4px 20px rgba(0,0,0,.06)}
+body.dark.scrolled header{box-shadow:0 6px 24px rgba(0,0,0,.35)}
+.inside header{position:static!important;backdrop-filter:none!important}
+
+/* 2. Smart Liquid Glass Surfaces (Glassy Look + 60 FPS GPU-Safe) */
+.glassCard{
+ background:linear-gradient(155deg,rgba(255,255,255,.86),rgba(255,255,255,.68))!important;
+ border:1px solid rgba(255,255,255,.8)!important;
+ box-shadow:inset 0 1px 0 rgba(255,255,255,.95),0 10px 28px rgba(15,23,42,.08)!important;
+}
+body.dark .glassCard{
+ background:linear-gradient(155deg,rgba(28,31,44,.86),rgba(17,19,28,.82))!important;
+ border:1px solid rgba(255,255,255,.13)!important;
+ box-shadow:inset 0 1px 0 rgba(255,255,255,.15),0 14px 32px rgba(0,0,0,.42)!important;
+}
+button.card{
+ background:linear-gradient(155deg,rgba(255,255,255,.9),rgba(244,246,252,.78))!important;
+ border:1px solid rgba(255,255,255,.85)!important;
+ box-shadow:inset 0 1px 0 rgba(255,255,255,.95),0 8px 22px rgba(15,23,42,.07)!important;
+}
+body.dark button.card{
+ background:linear-gradient(155deg,rgba(30,33,46,.88),rgba(18,20,30,.85))!important;
+ border:1px solid rgba(255,255,255,.12)!important;
+ box-shadow:inset 0 1px 0 rgba(255,255,255,.14),0 12px 26px rgba(0,0,0,.38)!important;
+}
+
+/* 3. Liquid Glass Bottom Dock with Smooth Sliding Pill + Directional Tab Transitions */
+.dock{position:fixed!important;overflow:hidden}
+.dockPill{
+ position:absolute;top:6px;bottom:6px;left:6px;width:72px;border-radius:40px;z-index:0;
+ background:#14151a;box-shadow:0 4px 14px rgba(0,0,0,.22),inset 0 1px 0 rgba(255,255,255,.22);
+ transition:transform .34s cubic-bezier(.22,1.15,.36,1),width .28s ease;pointer-events:none;
+}
+body.dark .dockPill{background:linear-gradient(135deg,#0A84FF,#2563eb);box-shadow:0 4px 16px rgba(10,132,255,.35),inset 0 1px 0 rgba(255,255,255,.28)}
+.dock button{position:relative;z-index:1;transition:color .22s ease,transform .18s ease!important}
+.dock button.active,body.dark .dock button.active{background:transparent!important;box-shadow:none!important;color:#fff!important}
+@keyframes tabSlideR{from{opacity:0;transform:translateX(22px) scale(.985)}to{opacity:1;transform:none}}
+@keyframes tabSlideL{from{opacity:0;transform:translateX(-22px) scale(.985)}to{opacity:1;transform:none}}
+.tabInR{animation:tabSlideR .28s cubic-bezier(.22,1.08,.36,1) both}
+.tabInL{animation:tabSlideL .28s cubic-bezier(.22,1.08,.36,1) both}
+
+/* 4. 5 Unique Live Animated Profile Themes (GPU-Accelerated) */
+.liveTheme{position:relative;overflow:hidden;isolation:isolate}
+.liveTheme:before,.liveTheme:after{content:'';position:absolute;pointer-events:none;z-index:-1}
+@keyframes auroraFlow{0%,100%{transform:translate(-8%,-6%) scale(1)}50%{transform:translate(10%,8%) scale(1.14)}}
+.th-aurora{background:linear-gradient(135deg,#0c1b3a,#133b6e 52%,#0f766e)}
+.th-aurora:before{inset:-40%;background:radial-gradient(circle at 28% 35%,rgba(56,189,248,.65),transparent 46%),radial-gradient(circle at 75% 65%,rgba(52,211,153,.55),transparent 48%);animation:auroraFlow 9s ease-in-out infinite}
+@keyframes starDrift{from{transform:translateY(0)}to{transform:translateY(-18px)}}
+.th-stars{background:radial-gradient(ellipse at 70% 20%,#1e1b4b,#090a14 75%)}
+.th-stars:before{inset:-20px 0 0 0;background-image:radial-gradient(1.5px 1.5px at 14% 25%,#fff,transparent),radial-gradient(1.5px 1.5px at 38% 68%,#c7d2fe,transparent),radial-gradient(2px 2px at 62% 32%,#fff,transparent),radial-gradient(1.5px 1.5px at 84% 58%,#fde68a,transparent),radial-gradient(1.2px 1.2px at 24% 82%,#fff,transparent),radial-gradient(1.8px 1.8px at 76% 18%,#93c5fd,transparent),radial-gradient(1.2px 1.2px at 50% 50%,#fff,transparent);animation:starDrift 7s ease-in-out infinite alternate}
+@keyframes sheenSlide{0%{transform:translateX(-110%) skewX(-22deg)}100%{transform:translateX(210%) skewX(-22deg)}}
+.th-obsidian{background:linear-gradient(135deg,#181920,#2a2d3a 55%,#111218)}
+.th-obsidian:before{top:0;bottom:0;width:45%;background:linear-gradient(90deg,transparent,rgba(255,255,255,.16),transparent);animation:sheenSlide 5.5s ease-in-out infinite}
+@keyframes orbFloat{0%,100%{transform:translate(0,0)}50%{transform:translate(16px,-12px)}}
+.th-sunset{background:linear-gradient(135deg,#3b1533,#9f1239 55%,#d97706)}
+.th-sunset:before{inset:-30%;background:radial-gradient(circle at 25% 40%,rgba(253,186,116,.65),transparent 42%),radial-gradient(circle at 78% 70%,rgba(251,113,133,.55),transparent 45%);animation:orbFloat 8s ease-in-out infinite}
+.th-gold{background:linear-gradient(135deg,#2a1d06,#784c0c 48%,#b45309 82%,#451a03)}
+.th-gold:before{top:0;bottom:0;width:42%;background:linear-gradient(90deg,transparent,rgba(253,224,71,.38),transparent);animation:sheenSlide 4.2s ease-in-out infinite}
+
+/* 5. 4 Animated Avatar Frames + Pro Shimmer Name */
+@keyframes ringPulse{0%,100%{box-shadow:0 0 0 2.5px #f59e0b,0 0 12px rgba(245,158,11,.45)}50%{box-shadow:0 0 0 3px #fde047,0 0 18px rgba(253,224,71,.65)}}
+@keyframes emberPulse{0%,100%{box-shadow:0 0 0 2.5px #f43f5e,0 0 12px rgba(244,63,94,.45)}50%{box-shadow:0 0 0 3px #fb923c,0 0 18px rgba(251,146,60,.65)}}
+.fr-gold{border:2.5px solid #fde047!important;animation:ringPulse 2.8s ease-in-out infinite}
+.fr-aurora{border:2.5px solid #38bdf8!important;box-shadow:0 0 0 2px rgba(52,211,153,.55),0 0 14px rgba(56,189,248,.45)!important}
+.fr-orbit{border:2.5px dashed #a78bfa!important;box-shadow:0 0 0 2px rgba(56,189,248,.45),0 0 14px rgba(167,139,250,.45)!important}
+.fr-ember{border:2.5px solid #fb7185!important;animation:emberPulse 2.6s ease-in-out infinite}
+@keyframes goldText{0%{background-position:0% 50%}100%{background-position:200% 50%}}
+.proName{background:linear-gradient(90deg,#f59e0b,#fde047,#f59e0b,#d97706);background-size:200% auto;-webkit-background-clip:text;background-clip:text;color:transparent!important;font-weight:800;animation:goldText 4.5s linear infinite}
+
+/* 6. Native Profile Customizer UI */
+.npPrevBtn{position:absolute;left:12px;top:12px;padding:5px 11px!important;min-height:28px!important;font-size:11.5px!important;border-radius:99px!important;background:rgba(15,17,24,.56)!important;color:#fff!important;border:1px solid rgba(255,255,255,.22)!important;box-shadow:none!important}
+.npVibeChip{display:inline-block;margin-top:4px;padding:3px 10px;border-radius:99px;font-size:11.5px;font-weight:700;background:var(--accent-soft);border:1px solid var(--accent-border);color:var(--ink)}
+.npBioLine{margin:6px 0 4px!important;font-size:13.5px;color:var(--ink);cursor:pointer;line-height:1.4}
+.npBioLine span{font-size:11px;opacity:.65}
+.npSubRow{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.custHead{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:9px;font-size:14px}
+.thGrid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px}
+@media(max-width:520px){.thGrid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+.thPick{display:flex;flex-direction:column;align-items:center;gap:5px;padding:6px!important;border-radius:16px!important;background:var(--bg)!important;border:1.5px solid var(--line)!important;box-shadow:none!important}
+.thPick.active{border-color:var(--accent)!important;background:var(--accent-soft)!important}
+.thMini{width:100%;height:38px;border-radius:11px;display:grid;place-content:center;color:#fff;font-size:12px}
+.thMini i{font-style:normal;background:rgba(0,0,0,.45);border-radius:99px;padding:2px 6px}
+.thPick small{font-size:11px;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.frRow,.vbRow{display:flex;flex-wrap:wrap;gap:7px}
+.frPick,.vbPick{display:inline-flex;align-items:center;gap:6px;padding:7px 12px!important;min-height:34px!important;font-size:12.5px!important;border-radius:99px!important;background:var(--bg)!important;border:1.5px solid var(--line)!important;box-shadow:none!important}
+.frPick.active,.vbPick.active{border-color:var(--accent)!important;background:var(--accent-soft)!important}
+.frDot{width:14px;height:14px;border-radius:50%;background:#1e2230;display:inline-block}
+.vibeMini{font-style:normal;font-size:10.5px;padding:2px 7px;border-radius:99px;background:rgba(245,158,11,.16);color:var(--ink);font-weight:650;margin-left:3px}
+
+/* 7. Tap-to-View Mini Profile Card Modal */
+dialog.miniProfModal{padding:0!important;width:min(360px,92%)!important;overflow:hidden;border-radius:26px!important}
+.mpClose{position:absolute;top:10px;right:10px;z-index:4;width:32px!important;height:32px!important;min-height:32px!important;padding:0!important;border-radius:50%!important;background:rgba(0,0,0,.52)!important;color:#fff!important;border:1px solid rgba(255,255,255,.2)!important;font-size:18px!important}
+.mpCover{height:98px;display:flex;align-items:flex-start;padding:12px 14px}
+.mpBody{padding:0 20px 22px;text-align:center;margin-top:-42px;position:relative}
+.mpAv{width:84px;height:84px;border-radius:50%;object-fit:cover;display:block;margin:0 auto 10px;border:3.5px solid var(--bg);background:#1b2030;box-shadow:0 8px 24px rgba(0,0,0,.28)}
+.mpAvTxt{display:grid;place-content:center;font-size:36px}
+.mpName{margin:0;font-size:20px}
+.mpVibe{display:inline-block;margin-top:6px;padding:3px 11px;border-radius:99px;font-size:12px;font-weight:700;background:var(--accent-soft);border:1px solid var(--accent-border)}
+.mpBio{margin:8px 0 14px!important;font-size:13.5px;color:var(--sub)}
+.mpStats{display:flex;justify-content:center;gap:8px;flex-wrap:wrap}
+.mpStats span{padding:6px 11px;border-radius:12px;background:var(--soft);border:1px solid var(--line);font-size:12.5px;font-weight:700}
+.pchip,.mSender,.seat.occupied,.vchip{cursor:pointer}
+
+/* 8. VIP Grand Entry Banner, Mega Reactions, VIP Soundboard, Room Ambience & Ambilight */
+.vipEntry{
+ position:fixed;top:calc(16px + env(safe-area-inset-top));left:50%;transform:translateX(-50%);z-index:88;
+ display:flex;align-items:center;gap:10px;padding:10px 18px 10px 12px;border-radius:99px;
+ background:linear-gradient(135deg,rgba(24,20,10,.88),rgba(58,41,10,.88))!important;
+ border:1.5px solid rgba(253,224,71,.6)!important;color:#fff!important;
+ box-shadow:0 14px 36px rgba(0,0,0,.45)!important;animation:appear .32s cubic-bezier(.22,1.15,.36,1) both;
+ transition:opacity .35s ease,transform .35s ease;max-width:92vw;
+}
+.vipEntry.out{opacity:0;transform:translate(-50%,-18px)}
+.vipEntry b{display:block;font-size:13.5px;color:#fde047}
+.vipEntry small{display:block;font-size:11.5px;color:rgba(255,255,255,.82)}
+.reactSep{width:1px;height:26px;background:var(--line);margin:0 2px}
+.vipReactBtn{background:linear-gradient(135deg,rgba(245,158,11,.18),rgba(234,179,8,.1))!important;border-color:rgba(245,158,11,.42)!important}
+.vipPop{background:linear-gradient(135deg,#2a1d06,#784c0c)!important;border:1.5px solid #fde047!important;color:#fde047!important;font-weight:750!important}
+.megaBurst{position:fixed;inset:0;pointer-events:none;z-index:96;overflow:hidden}
+@keyframes megaRise{0%{transform:translateY(105vh) scale(.7) rotate(0deg);opacity:0}15%{opacity:1}85%{opacity:1}100%{transform:translateY(-15vh) scale(1.25) rotate(28deg);opacity:0}}
+.megaBurst span{position:absolute;top:0;will-change:transform,opacity;animation:megaRise 2.1s cubic-bezier(.2,.8,.3,1) both}
+.sbWrap{display:flex;flex-wrap:wrap;justify-content:center;gap:6px;margin:8px 0}
+.sbVipHead{margin-top:16px;font-size:12.5px;font-weight:800;letter-spacing:.5px;color:#f59e0b;text-transform:uppercase}
+.vipSbBtn{background:linear-gradient(135deg,rgba(245,158,11,.16),rgba(10,132,255,.12))!important;border-color:rgba(245,158,11,.38)!important}
+body.inside[data-amb="cinema"]{background:radial-gradient(ellipse at 50% 0,rgba(220,38,38,.2),transparent 58%),#07070c!important}
+body.inside[data-amb="aurora"]{background:radial-gradient(ellipse at 25% 0,rgba(56,189,248,.22),transparent 52%),radial-gradient(ellipse at 80% 100%,rgba(52,211,153,.18),transparent 50%),var(--bg)!important}
+body.inside[data-amb="sunset"]{background:radial-gradient(ellipse at 50% 0,rgba(249,115,22,.22),transparent 56%),radial-gradient(ellipse at 80% 100%,rgba(244,63,94,.18),transparent 55%),var(--bg)!important}
+body.inside[data-amb="obsidian"]{background:radial-gradient(ellipse at 50% 0,rgba(148,163,184,.16),transparent 55%),#06070a!important}
+@keyframes ambiGlow{0%,100%{box-shadow:0 0 42px rgba(56,189,248,.38),0 0 84px rgba(168,85,247,.22)}50%{box-shadow:0 0 54px rgba(244,63,94,.36),0 0 92px rgba(245,158,11,.24)}}
+#playerBox.ambilight{animation:ambiGlow 6s ease-in-out infinite;border:1px solid rgba(255,255,255,.22)}
+
+/* 9. Premium Fintech Pro Payment Sheet */
+.payHero{border-radius:20px;padding:18px 16px;margin-bottom:12px;color:#fff;text-align:left}
+.payHeroTop{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px}
+.payBadge{padding:3px 9px;border-radius:99px;font-size:10.5px;font-weight:800;letter-spacing:.6px;background:rgba(0,0,0,.45);color:#fde047;border:1px solid rgba(253,224,71,.4)}
+.payOfferPill{padding:3px 9px;border-radius:99px;font-size:11px;font-weight:700;background:rgba(255,255,255,.18);color:#fff}
+.payHero h2{margin:0 0 4px;font-size:21px;color:#fff}
+.payHero p{margin:0;font-size:12.5px;color:rgba(255,255,255,.86);line-height:1.4}
+.trialCard{
+ width:100%;display:flex;align-items:center;justify-content:space-between;gap:12px;text-align:left;
+ padding:12px 14px!important;border-radius:18px!important;margin-bottom:12px;
+ background:linear-gradient(135deg,rgba(34,197,94,.16),rgba(245,158,11,.14))!important;
+ border:1.5px solid rgba(34,197,94,.42)!important;box-shadow:none!important;
+}
+.trialCard.active{border-color:#22c55e!important;box-shadow:0 0 0 2px rgba(34,197,94,.25)!important}
+.trialCard b{display:block;font-size:14px;color:var(--ink)}
+.trialCard small{display:block;font-size:11.5px;margin-top:2px}
+.trialPricePill{flex:none;padding:6px 12px;border-radius:99px;font-size:12px;font-weight:800;background:#16a34a;color:#fff}
+.payCard{padding:14px;border-radius:20px;background:var(--soft);border:1px solid var(--line);text-align:left}
+.paySteps{display:flex;align-items:center;justify-content:center;gap:8px;margin-bottom:12px;padding-bottom:10px;border-bottom:1px solid var(--line);font-size:12px;font-weight:650;color:var(--sub)}
+.paySteps span{display:inline-flex;align-items:center;gap:5px}
+.paySteps b{width:19px;height:19px;border-radius:50%;display:inline-grid;place-content:center;font-size:11px;background:var(--line);color:var(--ink)}
+.paySteps .stOn{color:var(--ink)}
+.paySteps .stOn b{background:var(--accent);color:#fff}
+.paySteps i{font-style:normal;opacity:.45}
+.upiApps{display:flex;flex-wrap:wrap;gap:5px;margin:2px 0 4px}
+.upiApps span{padding:3px 8px;border-radius:8px;font-size:11px;font-weight:700;background:var(--bg);border:1px solid var(--line);color:var(--ink)}
+.trustNote{display:block;font-size:11.5px;opacity:.8;margin-top:2px}
+.paySubBtn{width:100%;margin-top:10px;padding:13px 16px!important;font-size:14.5px!important;border-radius:16px!important}
+
 </style>
-<header><nav><div class=brand><svg viewBox="0 0 40 40"><path d="M3 34V19a17 17 0 0134 0v15q0 6-6 2l-5-4-6 5-6-5-5 4q-6 4-6-2"/><g fill="var(--bg)"><rect x="12" y="15" width="5" height="9" rx="2.5"/><rect x="23" y="15" width="5" height="9" rx="2.5"/></g></svg>SquadRoom</div><button id=install hidden>Install</button><button id=theme><svg viewBox="0 0 24 24"><path d="M20 15A9 9 0 019 4a9 9 0 1 0 11 11Z"/></svg></button><button id=profile><b id=avatar></b><span id=nick></span><small id=xpPill></small></button></nav></header>
-<main id=home><div id=announceBar class=announceBar hidden></div><div class=hero id=hero><div class=cover><canvas id=art width=440 height=160></canvas><div class=badge>✦ &nbsp; SquadRoom Originals</div></div><div class=intro><div class=tag>PRIVATE HANGOUT</div><h1>Bring your <br>squad together.</h1><p>Watch, play and chat in your own room.</p><div class=row><button id=create class=primary><svg viewBox="0 0 24 24"><path d="M12 4v16M4 12h16"/></svg>Create room</button><button id=join><svg viewBox="0 0 24 24"><path d="M14 3h6v18h-6M3 12h12m-5-5 5 5-5 5"/></svg>Join room</button></div></div></div>
-<div id=recentWrap hidden><div class="row section" style="margin-top:22px;margin-bottom:10px"><h3>⚡ Recent rooms</h3><button type=button id=clearRecent class=clearBtn>Clear</button></div><div id=recentList class="row wrap"></div></div><div id=exploreHead class="row section"><h2 id=heading>Explore activities</h2><small>Choose one to start a room</small></div><div id=cards></div>
+<header><nav><div class=brand><svg viewBox="0 0 40 40"><path d="M3 34V19a17 17 0 0134 0v15q0 6-6 2l-5-4-6 5-6-5-5 4q-6 4-6-2"/><g fill="var(--bg)"><rect x="12" y="15" width="5" height="9" rx="2.5"/><rect x="23" y="15" width="5" height="9" rx="2.5"/></g></svg><span id=navTitle>SquadRoom</span></div><button id=install hidden>Install</button><button id=theme><svg viewBox="0 0 24 24"><path d="M20 15A9 9 0 019 4a9 9 0 1 0 11 11Z"/></svg></button><button id=profile><b id=avatar></b><span id=nick></span><small id=xpPill></small></button></nav></header>
+<main id=home><div id=homeMainWrap><div id=announceBar class=announceBar hidden></div><div class=hero id=hero><div class=cover><canvas id=art width=440 height=160></canvas><div class=badge>✦ &nbsp; SquadRoom Originals</div></div><div class=intro><div class=tag>PRIVATE HANGOUT</div><h1>Bring your <br>squad together.</h1><p>Watch, play and chat in your own room.</p><div class=row><button id=create class=primary><svg viewBox="0 0 24 24"><path d="M12 4v16M4 12h16"/></svg>Create room</button><button id=join><svg viewBox="0 0 24 24"><path d="M14 3h6v18h-6M3 12h12m-5-5 5 5-5 5"/></svg>Join room</button></div></div></div>
+<div id=recentWrap hidden><div class="row section" style="margin-top:22px;margin-bottom:10px"><h3>⚡ Recent rooms</h3><button type=button id=clearRecent class=clearBtn>Clear</button></div><div id=recentList class="row wrap"></div></div><div id=exploreHead class="row section"><h2 id=heading>Explore activities</h2><small>Choose one to start a room</small></div><div id=cards></div></div>
 <section id=groupsView hidden>
 <div class="row section"><h2>Live Random Groups</h2><button id=refreshGroups>↻ Refresh</button></div>
 <div class="row wrap" style="margin-bottom:16px"><button id=joinRandomGroup class=primary>🎲 Join Random Group</button><button id=createPubGroup>+ Create Public Group</button></div>
 <div id=groupsList></div>
-</section><section id=profileView hidden></section><footer class=legalFoot><a href=/privacy>Privacy</a> · <a href=/terms>Terms</a> · <a href=/refund>Refunds</a></footer></main>
-<div class="dock glass">
+</section><section id=profileView hidden></section></main>
+<div class="dock glass"><div id=dockPill class=dockPill></div>
 <button class=active><svg viewBox="0 0 24 24"><path d="M3 10l9-8 9 8v11h-6v-7H9v7H3z"/></svg>Home</button>
 <button><svg viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="4"/><path d="M10 9l5 3-5 3z"/></svg>Party</button>
 <button><svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2 20a7 7 0 0114 0"/><circle cx="17.5" cy="9.5" r="2.5"/><path d="M16 20a5 5 0 016-4"/></svg>Groups</button>
@@ -3277,7 +3689,8 @@ dialog#proModal{max-height:92dvh;overflow-y:auto}
 <dialog id=modeSheet class=bsheet><div class=grabber></div><div class="row sheetHead"><h2>Choose Activity</h2><button id=sheetClose aria-label=Close>×</button></div><div id=sheetGrid></div></dialog>
 <dialog id=pollModal class=bsheet><div class=grabber></div><div class="row sheetHead"><h2>📊 Create Live Poll</h2><button id=pollClose aria-label=Close>×</button></div><form id=pollForm><label>Question<input name=q maxlength=100 placeholder="e.g. Which movie should we watch next?" required></label><label>Option 1<input name=o1 maxlength=50 placeholder="Option 1" required></label><label>Option 2<input name=o2 maxlength=50 placeholder="Option 2" required></label><label>Option 3 (Optional)<input name=o3 maxlength=50 placeholder="Option 3"></label><label>Option 4 (Optional)<input name=o4 maxlength=50 placeholder="Option 4"></label><button class=primary type=submit style="width:100%;margin-top:14px">Launch Poll</button></form></dialog>
 <dialog id=imgModal class=imgLightbox><button id=imgModalClose aria-label=Close>×</button><img id=imgModalPic alt="Shared photo"></dialog>
-<main id=live hidden><div class="row wrap"><h2 id=roomid></h2><button id=nativeShare>Share</button><button id=copy class=primary>Copy invite</button><button id=lock>Lock</button><small id=status>Connecting…</small><button id=leave>Leave</button></div><div class="row wrap" id=people></div>
+<dialog id=miniProf class=miniProfModal><button id=miniProfClose class=mpClose aria-label=Close>×</button><div id=miniProfBody></div></dialog>
+<main id=live hidden><div class="row wrap"><h2 id=roomid></h2><button id=nativeShare>Share</button><button id=copy class=primary>Copy invite</button><button id=lock>Lock</button><button id=ambBtn hidden>🎨 Ambience</button><small id=status>Connecting…</small><button id=leave>Leave</button></div><div class="row wrap" id=people></div>
 <div class=layout><section class=panel><div class="row wrap activityBar"><select id=choose aria-label=Activity hidden></select><div id=modeStrip class=modeStrip></div><button id=pollBtn class=glassBtn>📊 Poll</button><button id=reset class=glassBtn>↺ Restart</button></div><div id=pollBox class=glass hidden></div><div class=callbar><button id=call class=primary>Video call</button><button id=voice>Voice call</button><small id=callNote></small></div>
 <div id=activity></div><div id=reactions></div></section>
 <section class="panel sheet" id=drawer hidden><div class=grabber></div><button id=hideChat aria-label="Close chat">×</button><h2>Room chat</h2><div id=msgs></div><div id=typingNote hidden></div><div id=replyBar hidden><span id=replyTxt></span><button type=button id=replyCancel aria-label="Cancel reply">×</button></div><div id=chatQuick class=chatQuick></div><form id=chat class=row><button type=button id=chatPhotoBtn class=iconBtn title="Share photo" aria-label="Share photo">📷</button><input id=chatPhotoInput type=file accept="image/*" style="position:fixed;top:-9999px;opacity:0"><input id=msg placeholder="Message or meme…" maxlength=450 autocomplete=off><button class=primary>Send</button></form></section></div></main><div id=incoming class=glass hidden><strong id=caller></strong><small>Everyone in this room can join</small><div><button id=accept class=primary>Video</button> <button id=acceptVoice>Voice</button> <button id=decline>Dismiss</button></div></div>
@@ -3285,7 +3698,7 @@ dialog#proModal{max-height:92dvh;overflow-y:auto}
 <div class=callhead><button id=minimize aria-label="Minimize call">↙</button><button id=pipSize class=pipOnly aria-label="Resize PiP">⤢</button><button id=pipMute class=pipOnly aria-label="Mute">🎙️</button><button id=sysPip aria-label="Background PiP" title="Float in background">⧉</button><button id=rotScreen hidden title="Landscape Cinema">↻ Rotate</button><button id=fillScreen hidden title="Fit or Fill">⤢ Fill</button><button id=hideCamsBtn hidden title="Hide camera overlay">🙈 Hide Cam</button><div><strong id=state></strong><small id=timer></small></div><button id=backup hidden>Use backup</button><button id=retry hidden>Retry</button></div><div id=pipResize class=pipOnly title="Drag to resize"></div>
 <div id=stage></div>
 <button id=unblock hidden>Tap for sound</button><button id=cancel>Cancel</button>
-<div id=moreTools class=glass hidden><div id=callReacts class=callReacts></div><button id=share><span>Share</span></button><button id=flip>Flip camera</button><button id=glowBtn>✨ Soft Glow</button><button id=data>Data saver</button><button id=fit>Fit video</button></div>
+<div id=moreTools class=glass hidden><div id=callReacts class=callReacts></div><button id=share><span>Share</span></button><button id=flip>Flip camera</button><button id=glowBtn>✨ Filters</button><button id=vfxBtn>🎙️ Voice FX</button><button id=data>Data saver</button><button id=fit>Fit video</button></div>
 <div class=glass id=tools>
 <button id=mute><svg viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4"/></svg><span>Mute</span></button>
 <button id=camera><svg viewBox="0 0 24 24"><rect x="2" y="5" width="14" height="14" rx="3"/><path d="M16 10l6-4v12l-6-4"/></svg><span>Video off</span></button>
