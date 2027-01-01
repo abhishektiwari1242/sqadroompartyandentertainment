@@ -31,7 +31,48 @@ async function digest(pass,salt){
  const bits=await crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',salt:bytes.encode(salt),iterations:100000},k,256)
  return btoa(String.fromCharCode(...new Uint8Array(bits)))
 }
-const proPlans={week:{id:'week',label:'Weekly Pass',days:7,price:19},month:{id:'month',label:'Monthly Pro',days:30,price:49}}
+const defaultSettings={
+ upiId:'',upiName:'SquadRoom',customQr:'',
+ offerBanner:'🔥 Launch Offer · Save up to 50% on SquadRoom Pro',
+ announceBanner:'',
+ trialDays:3,
+ couponCode:'',couponPct:0,
+ freeUploadMb:100,proUploadMb:1024,
+ freeRoomCap:4,proRoomCap:12,
+ freeQueueCap:3,proQueueCap:25,
+ refNeed:3,refDays:3,
+ maintenance:false,
+ plans:[
+  {id:'week',label:'Weekly Pass',days:7,price:19,mrp:39,tag:'Starter',enabled:true},
+  {id:'month',label:'Monthly Pro',days:30,price:49,mrp:99,tag:'Most Popular',enabled:true},
+  {id:'quarter',label:'3-Month VIP',days:90,price:119,mrp:299,tag:'Best Value',enabled:true}
+ ]
+}
+let cfgCache=null,cfgCacheAt=0
+async function getSettings(DB,env,fresh=false){
+ if(!fresh&&cfgCache&&Date.now()-cfgCacheAt<15000)return cfgCache
+ const cfg=JSON.parse(JSON.stringify(defaultSettings))
+ cfg.upiId=String(env?.UPI_ID||'').trim()
+ cfg.upiName=String(env?.UPI_NAME||'SquadRoom').trim()
+ if(DB){
+  try{
+   const row=await DB.prepare("SELECT v FROM settings WHERE k='app'").bind().first()
+   if(row?.v){
+    const saved=JSON.parse(row.v)
+    for(const k of Object.keys(defaultSettings)){
+     if(saved[k]!==undefined&&saved[k]!==null){
+      if(k==='upiId'&&!String(saved[k]).trim())continue
+      if(k==='upiName'&&!String(saved[k]).trim())continue
+      cfg[k]=saved[k]
+     }
+    }
+   }
+  }catch{}
+ }
+ if(!Array.isArray(cfg.plans)||!cfg.plans.length)cfg.plans=defaultSettings.plans
+ cfgCache=cfg;cfgCacheAt=Date.now()
+ return cfg
+}
 function istDay(ms=Date.now()){return new Date(ms+19800000).toISOString().slice(0,10)}
 function shortCode(n=6){return Array.from(crypto.getRandomValues(new Uint8Array(n)),x=>'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[x%32]).join('')}
 function isAdmin(email,env){
@@ -52,6 +93,9 @@ function userView(row,env,now=Date.now()){
   photo:publicPhoto(row),
   xp:Number(row.xp||0),streak:Number(row.streak||0),last_day:row.last_day||'',
   pro:proUntil>now,pro_until:proUntil,
+  trial_used:Number(row.trial_used||0)===1,
+  theme:row.theme||'blue',
+  banned:Number(row.banned||0)===1,
   ref_code:row.ref_code||'',ref_count:Number(row.ref_count||0),
   admin:isAdmin(row.email,env)
  }
@@ -66,7 +110,7 @@ async function hydrateMember(DB,row,now=Date.now()){
  if(lastDay!==today){
   const yest=istDay(now-86400000)
   streak=lastDay===yest?streak+1:1
-  lastDay=today;xp+=25;changed=true
+  lastDay=today;xp+=Number(row.pro_until||0)>now?50:25;changed=true
  }
  if(changed){
   await DB.prepare('UPDATE members SET pid=?,ref_code=?,xp=?,streak=?,last_day=? WHERE email=?').bind(pid,ref,xp,streak,lastDay,row.email).run()
@@ -74,13 +118,15 @@ async function hydrateMember(DB,row,now=Date.now()){
  }
  return row
 }
-async function applyReferral(DB,newEmail,refCode,now=Date.now()){
+async function applyReferral(DB,env,newEmail,refCode,now=Date.now()){
  const rc=String(refCode||'').trim().toUpperCase().replace(/[^A-Z0-9]/g,'').slice(0,10)
  if(!rc||rc.length<4)return
  const inviter=await DB.prepare('SELECT email,ref_count,pro_until,xp FROM members WHERE ref_code=?').bind(rc).first()
  if(!inviter||inviter.email===newEmail)return
+ const cfg=await getSettings(DB,env)
+ const need=Math.max(1,Number(cfg.refNeed)||3),days=Math.max(1,Number(cfg.refDays)||3)
  const nextCount=Number(inviter.ref_count||0)+1
- const rewardMs=nextCount%3===0?3*86400000:0
+ const rewardMs=nextCount%need===0?days*86400000:0
  const invPro=rewardMs?Math.max(now,Number(inviter.pro_until||0))+rewardMs:Number(inviter.pro_until||0)
  await DB.prepare('UPDATE members SET ref_count=?,xp=COALESCE(xp,0)+50,pro_until=? WHERE email=?').bind(nextCount,invPro,inviter.email).run()
  const newPro=rewardMs?now+rewardMs:0
@@ -90,7 +136,8 @@ async function getSessionMember(req,DB,now=Date.now()){
  const token=req.headers.get('cookie')?.match(/(?:^|; *)sr_session=([a-f0-9-]{36})/)?.[1]||''
  if(!token)return null
  const row=await DB.prepare('SELECT u.* FROM members u JOIN sessions s ON s.email=u.email WHERE s.token=? AND s.until>?').bind(token,now).first()
- return row?await hydrateMember(DB,row,now):null
+ if(!row||Number(row.banned||0)===1)return null
+ return await hydrateMember(DB,row,now)
 }
 async function auth(req,DB,env,path){
  const token=req.headers.get('cookie')?.match(/(?:^|; *)sr_session=([a-f0-9-]{36})/)?.[1]||''
@@ -107,11 +154,12 @@ async function auth(req,DB,env,path){
  if(path==='/signup'){
   if(!name||!Number.isInteger(avatar)||avatar<0||avatar>5)return fail('Choose a name and avatar')
   const salt=uid(),hash=await digest(pass,salt),pid=shortCode(12),refCode=shortCode(6),today=istDay(now)
-  if(!(await query('INSERT OR IGNORE INTO members(email,name,avatar,salt,hash,attempts,blocked,photo,pid,photo_v,xp,streak,last_day,pro_until,ref_code,referred_by,ref_count) VALUES(?,?,?,?,?,0,0,?,?,0,25,1,?,0,?,?,0)',email,name,avatar,salt,hash,'',pid,today,refCode,'').run()).meta.changes)return fail('Email already used. Try login.')
+  if(!(await query('INSERT OR IGNORE INTO members(email,name,avatar,salt,hash,attempts,blocked,photo,pid,photo_v,xp,streak,last_day,pro_until,ref_code,referred_by,ref_count,trial_used,banned,theme,created_at) VALUES(?,?,?,?,?,0,0,?,?,0,25,1,?,0,?,?,0,0,0,?,?)',email,name,avatar,salt,hash,'',pid,today,refCode,'','blue',now).run()).meta.changes)return fail('Email already used. Try login.')
   const refCookie=req.headers.get('cookie')?.match(/(?:^|; *)sr_ref=([A-Z0-9]{4,10})/)?.[1]||''
-  await applyReferral(DB,email,form.ref||refCookie,now)
+  await applyReferral(DB,env,email,form.ref||refCookie,now)
   user=await query('SELECT * FROM members WHERE email=?',email).first()
  }else{
+  if(Number(user?.banned||0)===1)return fail('This account has been suspended by admin.')
   if(user?.blocked>now)return fail('Try again in 5 minutes.')
   if(user&&String(user.hash||'').startsWith('google:'))return fail('This email uses Google Sign-In. Tap Continue with Google.')
   const check=await digest(pass,user?.salt||uid())
@@ -170,13 +218,13 @@ async function googleAuth(req,DB,env,url,path){
   const photo=typeof u.picture==='string'&&/^https:\/\//.test(u.picture)?u.picture.slice(0,400):''
   const now=Date.now()
   let member=await DB.prepare('SELECT * FROM members WHERE email=?').bind(email).first()
+  if(Number(member?.banned||0)===1)return failRedir('This account has been suspended by admin.')
   if(!member){
    const av=Math.floor(Math.random()*6),pid=shortCode(12),refCode=shortCode(6),today=istDay(now)
-   await DB.prepare('INSERT INTO members(email,name,avatar,salt,hash,attempts,blocked,photo,pid,photo_v,xp,streak,last_day,pro_until,ref_code,referred_by,ref_count) VALUES(?,?,?,?,?,0,0,?,?,0,25,1,?,0,?,?,0)').bind(email,gName,av,uid(),'google:'+uid(),photo,pid,today,refCode,'').run()
+   await DB.prepare('INSERT INTO members(email,name,avatar,salt,hash,attempts,blocked,photo,pid,photo_v,xp,streak,last_day,pro_until,ref_code,referred_by,ref_count,trial_used,banned,theme,created_at) VALUES(?,?,?,?,?,0,0,?,?,0,25,1,?,0,?,?,0,0,0,?,?)').bind(email,gName,av,uid(),'google:'+uid(),photo,pid,today,refCode,'','blue',now).run()
    const refCookie=req.headers.get('cookie')?.match(/(?:^|; *)sr_ref=([A-Z0-9]{4,10})/)?.[1]||''
-   if(refCookie)await applyReferral(DB,email,refCookie,now)
+   if(refCookie)await applyReferral(DB,env,email,refCookie,now)
   }else{
-   // Keep custom uploaded photo if user set one; only sync Google photo if photo is empty or already a Google URL
    if(photo&&(!member.photo||member.photo.startsWith('https://'))&&photo!==member.photo){
     await DB.prepare('UPDATE members SET photo=? WHERE email=?').bind(photo,email).run()
    }
@@ -198,6 +246,169 @@ async function googleAuth(req,DB,env,url,path){
 function legalPage(title,bodyHtml){
  return new Response('<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>'+title+' · SquadRoom</title><style>body{margin:0;background:#0b0c10;color:#f4f5f7;font:16px/1.65 Inter,-apple-system,BlinkMacSystemFont,sans-serif;padding:32px 18px}main{max-width:720px;margin:auto;background:#13151b;border:1px solid rgba(255,255,255,.1);border-radius:24px;padding:28px 24px}h1{margin-top:0;font-size:28px}h2{margin-top:22px;font-size:18px;color:#7cc4ff}p,li{color:#c5c9d6}a{color:#0A84FF;text-decoration:none}.back{display:inline-block;margin-bottom:18px;font-weight:600}</style><main><a class=back href=/>← Back to SquadRoom</a><h1>'+title+'</h1>'+bodyHtml+'</main></html>',{headers:{'content-type':'text/html;charset=utf-8','Cache-Control':'public, max-age=3600',...secH}})
 }
+
+const adminHtml=`<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>SquadRoom · Owner Admin Dashboard</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#0a0b0f;color:#f3f4f6;font:15px/1.5 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;min-height:100vh}
+.top{position:sticky;top:0;z-index:20;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 22px;background:rgba(15,17,24,.9);backdrop-filter:blur(16px);border-bottom:1px solid rgba(255,255,255,.09)}
+.brand{display:flex;align-items:center;gap:10px;font-weight:800;font-size:18px;letter-spacing:-.4px}
+.badge{padding:3px 9px;border-radius:99px;font-size:11px;font-weight:750;background:linear-gradient(135deg,#f59e0b,#eab308);color:#111}
+.wrap{max-width:1180px;margin:0 auto;padding:22px 18px 80px}
+.tabs{display:flex;gap:8px;overflow-x:auto;padding-bottom:8px;margin-bottom:18px;scrollbar-width:none}
+.tabs::-webkit-scrollbar{display:none}
+.tab{flex:0 0 auto;padding:10px 16px;border-radius:14px;border:1px solid rgba(255,255,255,.1);background:#151822;color:#cbd5e1;font:600 13.5px inherit;cursor:pointer;transition:.15s}
+.tab.active{background:#0A84FF;color:#fff;border-color:transparent}
+.kpis{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px;margin-bottom:20px}
+@media(max-width:860px){.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.kpi{background:#131620;border:1px solid rgba(255,255,255,.09);border-radius:18px;padding:16px}
+.kpi small{display:block;color:#94a3b8;font-size:12px;margin-bottom:4px}
+.kpi b{font-size:26px;letter-spacing:-.6px}
+.card{background:#131620;border:1px solid rgba(255,255,255,.09);border-radius:20px;padding:20px;margin-bottom:16px}
+.card h2{margin:0 0 6px;font-size:18px}
+.card p.sub{margin:0 0 16px;color:#94a3b8;font-size:13.5px}
+.grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.grid3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+@media(max-width:820px){.grid2,.grid3{grid-template-columns:1fr}}
+label{display:block;font-size:12.5px;color:#94a3b8;margin-bottom:10px;font-weight:600}
+input,select{width:100%;margin-top:5px;padding:10px 12px;border-radius:12px;border:1px solid rgba(255,255,255,.12);background:#0c0e15;color:#fff;font:inherit}
+input[type=checkbox]{width:auto;margin:0 6px 0 0;transform:scale(1.15)}
+button,.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:9px 14px;border-radius:12px;border:1px solid rgba(255,255,255,.12);background:#1b1f2d;color:#fff;font:600 13px inherit;cursor:pointer;text-decoration:none}
+button.primary,.btn.primary{background:#0A84FF;border-color:transparent;color:#fff}
+button.good{background:#16a34a;border-color:transparent;color:#fff}
+button.danger{background:rgba(239,68,68,.16);border-color:rgba(239,68,68,.35);color:#f87171}
+button:disabled{opacity:.55;cursor:auto}
+.row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.item{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:12px 14px;border-radius:14px;background:#0e1018;border:1px solid rgba(255,255,255,.07);margin-bottom:10px}
+.item small{display:block;color:#94a3b8;font-size:12px;margin-top:2px;word-break:break-all}
+.uCell{display:flex;align-items:center;gap:10px;min-width:210px}
+.uAv{width:38px;height:38px;border-radius:50%;object-fit:cover;background:#23283a;display:grid;place-content:center;font-weight:700;flex:none;overflow:hidden}
+.pill{display:inline-block;padding:2px 8px;border-radius:99px;font-size:11px;font-weight:700;text-transform:uppercase;margin-left:4px}
+.pill.pro{background:linear-gradient(135deg,#f59e0b,#eab308);color:#111}
+.pill.pending{background:rgba(245,158,11,.2);color:#fbbf24}
+.pill.approved{background:rgba(34,197,94,.2);color:#4ade80}
+.pill.rejected,.pill.banned{background:rgba(239,68,68,.2);color:#f87171}
+.planBox{background:#0e1018;border:1px solid rgba(255,255,255,.09);border-radius:16px;padding:14px}
+.planBox h3{margin:0 0 10px;font-size:15px;display:flex;align-items:center;justify-content:space-between}
+.qrPrev{display:flex;gap:16px;align-items:center;flex-wrap:wrap;padding:14px;border-radius:16px;background:#0e1018;border:1px solid rgba(255,255,255,.08);margin-top:12px}
+.qrPrev img{width:140px;height:140px;border-radius:12px;object-fit:contain;background:#fff;padding:6px}
+#toast{position:fixed;bottom:22px;left:50%;transform:translateX(-50%);background:#0A84FF;color:#fff;padding:11px 18px;border-radius:14px;font-weight:600;box-shadow:0 10px 30px rgba(0,0,0,.45);z-index:99}
+[hidden]{display:none!important}
+</style>
+<header class=top>
+ <div class=brand>👑 SquadRoom <span class=badge>OWNER ADMIN</span></div>
+ <div class=row><button id=refreshAll>↻ Refresh</button><a class=btn href=/>← Back to App</a></div>
+</header>
+<main class=wrap id=app><p style="color:#94a3b8">Checking admin access…</p></main>
+<div id=toast hidden></div>
+<script>
+const $=id=>document.getElementById(id),esc=v=>String(v??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')
+let data=null,curTab='overview',qUser='',fUser='all',tt=null
+function toast(m){const t=$('toast');t.textContent=m;t.hidden=false;clearTimeout(tt);tt=setTimeout(()=>t.hidden=true,3000)}
+async function api(url,body){
+ const res=await fetch(url,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{})
+ const j=await res.json()
+ if(!res.ok||j.error)throw Error(j.error||'Request failed')
+ return j
+}
+async function load(){
+ try{
+  data=await api('/admin/overview')
+  render()
+ }catch(e){
+  $('app').innerHTML='<div class=card style="max-width:460px;margin:48px auto;text-align:center"><h2>🔒 Admin Access Required</h2><p class=sub>'+esc(e.message)+'</p><a class="btn primary" href=/>Sign in as Admin on SquadRoom</a></div>'
+ }
+}
+function fmtDate(ms){return ms?new Date(ms).toLocaleString('en-IN',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'}):'—'}
+function render(){
+ const {stats,pending,recent,settings,users,rooms}=data
+ const tabs=[['overview','📊 Overview'+(pending.length?' ('+pending.length+')':'')],['pricing','💰 Pricing & Offers'],['upi','📲 UPI & QR'],['limits','⚙️ Features & Limits'],['users','👥 Users ('+users.length+')'],['rooms','🎥 Live Rooms ('+rooms.length+')']]
+ let html='<div class=tabs>'+tabs.map(([k,l])=>'<button class="tab'+(curTab===k?' active':'')+'" data-t="'+k+'">'+l+'</button>').join('')+'</div>'
+ if(curTab==='overview'){
+  html+='<div class=kpis><div class=kpi><small>Total Users</small><b>'+stats.users+'</b></div><div class=kpi><small>Active Pro</small><b style="color:#4ade80">'+stats.proUsers+'</b></div><div class=kpi><small>Pending UPIs</small><b style="color:#fbbf24">'+stats.pendingCount+'</b></div><div class=kpi><small>Total Revenue</small><b style="color:#60a5fa">₹'+stats.revenue+'</b></div><div class=kpi><small>Live Rooms</small><b>'+stats.liveRooms+'</b></div></div>'
+  html+='<div class=card><h2>⏳ Pending UPI Verifications ('+pending.length+')</h2><p class=sub>Verify UTR in your PhonePe / GPay / Paytm app, then tap Approve to activate Pro instantly.</p>'+(pending.length?pending.map(p=>'<div class=item><div><b>'+esc(p.name)+' · ₹'+p.amount+' ('+esc(p.plan)+')</b><small>'+esc(p.email)+' · UTR: <code>'+esc(p.utr)+'</code> · '+fmtDate(p.created_at)+'</small></div><div class=row><button class=good data-ok="'+p.id+'">✓ Approve</button><button class=danger data-no="'+p.id+'">✕ Reject</button></div></div>').join(''):'<p class=sub style="margin:0">No pending UPI requests right now.</p>')+'</div>'
+  html+='<div class=card><h2>⚡ Quick Grant or Revoke Pro</h2><p class=sub>Give free Pro days to any friend/creator, or set 0 days to remove Pro immediately.</p><form id=quickGrant class=row><input name=email type=email placeholder="User email address" style="flex:2;min-width:200px" required><input name=days type=number min=0 max=365 value=30 style="flex:0 0 110px" required><button class=primary type=submit>Apply Pro</button></form></div>'
+  html+='<div class=card><h2>📜 Recent Processed Payments</h2>'+(recent.length?recent.map(p=>'<div class=item><div><b>'+esc(p.email)+' · ₹'+p.amount+' ('+esc(p.plan)+')</b><small>UTR: '+esc(p.utr)+' · '+fmtDate(p.resolved_at)+'</small></div><span class="pill '+p.status+'">'+esc(p.status)+'</span></div>').join(''):'<p class=sub style="margin:0">No processed payments yet.</p>')+'</div>'
+ }
+ if(curTab==='pricing'){
+  html+='<form id=priceForm><div class=card><h2>💰 Subscription Plans & Discount Pricing</h2><p class=sub>Set MRP (original price) and Sale Price — app automatically shows % OFF badge. Changes go live immediately.</p><div class=grid3>'+settings.plans.map((p,idx)=>{
+   const off=p.mrp>p.price?Math.round((p.mrp-p.price)*100/p.mrp):0
+   return '<div class=planBox><h3><span>'+esc(p.label)+'</span>'+(off?'<span class="pill approved">'+off+'% OFF</span>':'')+'</h3><label>Plan Label<input name="pl_label_'+idx+'" value="'+esc(p.label)+'" required></label><div class=grid2><label>Sale Price (₹)<input type=number min=1 max=9999 name="pl_price_'+idx+'" value="'+p.price+'" required></label><label>Original MRP (₹)<input type=number min=1 max=9999 name="pl_mrp_'+idx+'" value="'+p.mrp+'" required></label></div><div class=grid2><label>Days<input type=number min=1 max=365 name="pl_days_'+idx+'" value="'+p.days+'" required></label><label>Badge Tag<input name="pl_tag_'+idx+'" value="'+esc(p.tag||'')+'"></label></div><label style="display:flex;align-items:center;margin-top:8px"><input type=checkbox name="pl_en_'+idx+'" '+(p.enabled!==false?'checked':'')+'> Show this plan</label></div>'
+  }).join('')+'</div></div>'
+  html+='<div class=card><h2>🎁 Free Trial, Promo Coupon & Offer Banner</h2><div class=grid2><label>Free Trial Days for New Accounts (0 = off)<input type=number min=0 max=30 name=trialDays value="'+Number(settings.trialDays||0)+'"></label><label>Offer Banner Text (Pro checkout top)<input name=offerBanner value="'+esc(settings.offerBanner||'')+'" placeholder="e.g. 🔥 Festival Offer — 50% OFF"></label><label>Promo / Coupon Code (optional, e.g. SQUAD20)<input name=couponCode value="'+esc(settings.couponCode||'')+'" placeholder="Leave blank to disable"></label><label>Extra Coupon Discount (%)<input type=number min=0 max=80 name=couponPct value="'+Number(settings.couponPct||0)+'"></label></div><button class=primary type=submit style="margin-top:8px">💾 Save Pricing & Offers</button></div></form>'
+ }
+ if(curTab==='upi'){
+  html+='<form id=upiForm><div class=card><h2>📲 Direct UPI & QR Settings</h2><p class=sub>Money goes 100% directly to your UPI ID with 0% gateway fee. You can use the automatic amount-locked QR or upload your PhonePe/GPay QR image.</p><div class=grid2><label>Your UPI ID (e.g. yourname@ybl)<input name=upiId value="'+esc(settings.upiId||'')+'" placeholder="name@ybl or 98xxxx@okaxis" required></label><label>Payee Display Name<input name=upiName value="'+esc(settings.upiName||'SquadRoom')+'" required></label></div><div class=qrPrev>'+(settings.customQr?'<img src="'+settings.customQr+'" alt="Custom QR">':'<div style="width:140px;height:140px;border-radius:12px;background:#161b2a;display:grid;place-content:center;text-align:center;font-size:12px;color:#94a3b8;padding:10px">Auto Dynamic UPI QR Active</div>')+'<div><b>Custom Static QR Image (Optional)</b><p class=sub style="margin:4px 0 10px">Leave empty to use auto-generated UPI QR with exact plan amount pre-filled.</p><div class=row><button type=button id=pickQrBtn>📷 Upload QR Image</button>'+(settings.customQr?'<button type=button id=clearQrBtn class=danger>Use Auto QR</button>':'')+'</div><input id=qrFile type=file accept="image/*" hidden></div></div><button class=primary type=submit style="margin-top:14px">💾 Save UPI Settings</button></div></form>'
+ }
+ if(curTab==='limits'){
+  html+='<form id=limitsForm><div class=card><h2>⚙️ Free vs Pro Limits & Announcements</h2><p class=sub>Control what Free users get vs what unlocks with SquadRoom Pro.</p><div class=grid2><label>Free Cloud Upload Limit (MB)<input type=number min=10 max=500 name=freeUploadMb value="'+settings.freeUploadMb+'"></label><label>Pro Cloud Upload Limit (MB)<input type=number min=100 max=1024 name=proUploadMb value="'+settings.proUploadMb+'"></label><label>Free Max People per Room<input type=number min=2 max=10 name=freeRoomCap value="'+settings.freeRoomCap+'"></label><label>Pro Max People per Room<input type=number min=4 max=30 name=proRoomCap value="'+settings.proRoomCap+'"></label><label>Free Watch Queue Limit<input type=number min=1 max=20 name=freeQueueCap value="'+settings.freeQueueCap+'"></label><label>Pro Watch Queue Limit<input type=number min=5 max=50 name=proQueueCap value="'+settings.proQueueCap+'"></label><label>Referrals Needed for Free Pro<input type=number min=1 max=20 name=refNeed value="'+settings.refNeed+'"></label><label>Free Pro Days per Referral Milestone<input type=number min=1 max=30 name=refDays value="'+settings.refDays+'"></label></div><label>Global Home Announcement Banner (optional)<input name=announceBanner value="'+esc(settings.announceBanner||'')+'" placeholder="e.g. 🎉 New 1080p HD Video Calls & Pro Launch Offer live!"></label><button class=primary type=submit style="margin-top:8px">💾 Save Limits & Settings</button></div></form>'
+ }
+ if(curTab==='users'){
+  const list=users.filter(u=>{
+   if(fUser==='pro'&&!u.pro)return false
+   if(fUser==='banned'&&!u.banned)return false
+   if(qUser&&!(u.name.toLowerCase().includes(qUser)||u.email.toLowerCase().includes(qUser)))return false
+   return true
+  })
+  html+='<div class=card><div class=row style="margin-bottom:14px"><div><h2 style="margin:0">👥 All Registered Users ('+list.length+')</h2><p class=sub style="margin:2px 0 0">Grant free Pro, remove Pro, reset trial, or ban/unban any user in 1 click.</p></div><div class=row><input id=uSearch placeholder="Search name or email…" value="'+esc(qUser)+'" style="width:220px;margin:0"><select id=uFilter style="width:130px;margin:0"><option value=all '+(fUser==='all'?'selected':'')+'>All Users</option><option value=pro '+(fUser==='pro'?'selected':'')+'>Pro Only</option><option value=banned '+(fUser==='banned'?'selected':'')+'>Banned</option></select></div></div>'
+  html+=list.length?list.map(u=>{
+   const daysLeft=u.pro?Math.max(1,Math.ceil((u.pro_until-Date.now())/86400000)):0
+   const lv=Math.min(50,Math.floor((u.xp||0)/100)+1)
+   const av=u.photo?'<img class=uAv src="'+esc(u.photo)+'" referrerpolicy=no-referrer>':'<div class=uAv>'+esc((u.name||'U')[0].toUpperCase())+'</div>'
+   return '<div class=item><div class=uCell>'+av+'<div><b>'+esc(u.name)+(u.pro?'<span class="pill pro">PRO · '+daysLeft+'d</span>':'')+(u.banned?'<span class="pill banned">BANNED</span>':'')+'</b><small>'+esc(u.email)+' · Lv.'+lv+' ('+u.xp+' XP) · 🔥'+u.streak+' · 🎁'+u.ref_count+' refs'+(u.trial_used?' · Trial used':'')+'</small></div></div><div class=row><button class=good data-grant="'+esc(u.email)+'" data-d=7>+7d</button><button class=primary data-grant="'+esc(u.email)+'" data-d=30>+30d</button><button data-custom="'+esc(u.email)+'">Custom</button>'+(u.pro?'<button class=danger data-grant="'+esc(u.email)+'" data-d=0>Revoke</button>':'')+(u.trial_used?'<button data-rsttrial="'+esc(u.email)+'">Reset Trial</button>':'')+'<button class=danger data-ban="'+esc(u.email)+'" data-v="'+(u.banned?0:1)+'">'+(u.banned?'Unban':'Ban')+'</button></div></div>'
+  }).join(''):'<p class=sub>No matching users found.</p>'
+  html+='</div>'
+ }
+ if(curTab==='rooms'){
+  html+='<div class=card><h2>🎥 Active Rooms Right Now ('+rooms.length+')</h2><p class=sub>Monitor active watch parties and live stages. Close abusive rooms anytime.</p>'+(rooms.length?rooms.map(r=>'<div class=item><div><b>'+esc(r.code)+' · '+esc(r.mode)+(r.isPublic?' <span class="pill approved">PUBLIC</span>':' <span class=pill>PRIVATE</span>')+'</b><small>Host: '+esc(r.host)+' · '+r.people+' people · Expires '+fmtDate(r.expires)+'</small></div><button class=danger data-closeroom="'+esc(r.code)+'">Close Room</button></div>').join(''):'<p class=sub style="margin:0">No active rooms right now.</p>')+'</div>'
+ }
+ $('app').innerHTML=html
+ document.querySelectorAll('.tab').forEach(b=>b.onclick=()=>{curTab=b.dataset.t;render()})
+ document.querySelectorAll('[data-ok]').forEach(b=>b.onclick=async()=>{b.disabled=true;try{await api('/admin/review',{id:b.dataset.ok,action:'approve'});toast('Approved & Pro Activated!');load()}catch(e){toast(e.message);b.disabled=false}})
+ document.querySelectorAll('[data-no]').forEach(b=>b.onclick=async()=>{if(!confirm('Reject payment?'))return;b.disabled=true;try{await api('/admin/review',{id:b.dataset.no,action:'reject'});toast('Rejected');load()}catch(e){toast(e.message);b.disabled=false}})
+ if($('quickGrant'))$('quickGrant').onsubmit=async e=>{e.preventDefault();const fd=Object.fromEntries(new FormData(e.target));try{await api('/admin/grant',{email:fd.email,days:+fd.days});toast(+fd.days?'Pro granted for '+fd.days+' days!':'Pro revoked!');load()}catch(err){toast(err.message)}}
+ if($('priceForm'))$('priceForm').onsubmit=async e=>{
+  e.preventDefault();const fd=new FormData(e.target)
+  const plans=settings.plans.map((p,i)=>({id:p.id,label:String(fd.get('pl_label_'+i)||p.label).trim().slice(0,24),price:Math.max(1,Number(fd.get('pl_price_'+i))||p.price),mrp:Math.max(1,Number(fd.get('pl_mrp_'+i))||p.mrp),days:Math.max(1,Number(fd.get('pl_days_'+i))||p.days),tag:String(fd.get('pl_tag_'+i)||'').trim().slice(0,18),enabled:fd.get('pl_en_'+i)==='on'}))
+  const next={...settings,plans,trialDays:Math.max(0,Math.min(30,Number(fd.get('trialDays'))||0)),offerBanner:String(fd.get('offerBanner')||'').trim().slice(0,120),couponCode:String(fd.get('couponCode')||'').trim().toUpperCase().replace(/[^A-Z0-9]/g,'').slice(0,16),couponPct:Math.max(0,Math.min(80,Number(fd.get('couponPct'))||0))}
+  try{await api('/admin/settings',next);toast('Pricing, discounts & free trial saved live!');load()}catch(err){toast(err.message)}
+ }
+ if($('upiForm')){
+  if($('pickQrBtn'))$('pickQrBtn').onclick=()=>$('qrFile').click()
+  if($('clearQrBtn'))$('clearQrBtn').onclick=async()=>{try{await api('/admin/settings',{...settings,customQr:''});toast('Switched to Auto Dynamic QR!');load()}catch(e){toast(e.message)}}
+  if($('qrFile'))$('qrFile').onchange=async()=>{
+   const f=$('qrFile').files[0];if(!f)return
+   try{
+    const bmp=await createImageBitmap(f)
+    const maxD=360,sc=Math.min(1,maxD/Math.max(bmp.width,bmp.height))
+    const cv=document.createElement('canvas');cv.width=Math.round(bmp.width*sc);cv.height=Math.round(bmp.height*sc)
+    cv.getContext('2d').drawImage(bmp,0,0,cv.width,cv.height);bmp.close?.()
+    let q=0.82,qr=cv.toDataURL('image/jpeg',q)
+    while(qr.length>65000&&q>0.35){q-=0.12;qr=cv.toDataURL('image/jpeg',q)}
+    await api('/admin/settings',{...settings,customQr:qr});toast('Custom UPI QR uploaded!');load()
+   }catch(e){toast(e.message||'QR upload failed')}
+  }
+  $('upiForm').onsubmit=async e=>{
+   e.preventDefault();const fd=Object.fromEntries(new FormData(e.target))
+   try{await api('/admin/settings',{...settings,upiId:String(fd.upiId||'').trim(),upiName:String(fd.upiName||'SquadRoom').trim()});toast('UPI settings saved live!');load()}catch(err){toast(err.message)}
+  }
+ }
+ if($('limitsForm'))$('limitsForm').onsubmit=async e=>{
+  e.preventDefault();const fd=Object.fromEntries(new FormData(e.target))
+  const next={...settings,freeUploadMb:Number(fd.freeUploadMb)||100,proUploadMb:Number(fd.proUploadMb)||1024,freeRoomCap:Number(fd.freeRoomCap)||4,proRoomCap:Number(fd.proRoomCap)||12,freeQueueCap:Number(fd.freeQueueCap)||3,proQueueCap:Number(fd.proQueueCap)||25,refNeed:Number(fd.refNeed)||3,refDays:Number(fd.refDays)||3,announceBanner:String(fd.announceBanner||'').trim().slice(0,140)}
+  try{await api('/admin/settings',next);toast('Limits & announcement saved!');load()}catch(err){toast(err.message)}
+ }
+ if($('uSearch'))$('uSearch').oninput=e=>{qUser=e.target.value.trim().toLowerCase();render();$('uSearch').focus();$('uSearch').selectionStart=$('uSearch').value.length}
+ if($('uFilter'))$('uFilter').onchange=e=>{fUser=e.target.value;render()}
+ document.querySelectorAll('[data-grant]').forEach(b=>b.onclick=async()=>{try{await api('/admin/grant',{email:b.dataset.grant,days:+b.dataset.d});toast(+b.dataset.d?'Granted +'+b.dataset.d+'d Pro':'Pro revoked');load()}catch(e){toast(e.message)}})
+ document.querySelectorAll('[data-custom]').forEach(b=>b.onclick=async()=>{const d=prompt('Enter Pro days to add (0 to revoke):','30');if(d===null)return;try{await api('/admin/grant',{email:b.dataset.custom,days:Number(d)||0});toast('Updated Pro subscription');load()}catch(e){toast(e.message)}})
+ document.querySelectorAll('[data-rsttrial]').forEach(b=>b.onclick=async()=>{try{await api('/admin/user-action',{email:b.dataset.rsttrial,action:'resetTrial'});toast('Free trial reset for user');load()}catch(e){toast(e.message)}})
+ document.querySelectorAll('[data-ban]').forEach(b=>b.onclick=async()=>{const ban=+b.dataset.v===1;if(ban&&!confirm('Ban '+b.dataset.ban+'?'))return;try{await api('/admin/user-action',{email:b.dataset.ban,action:ban?'ban':'unban'});toast(ban?'User banned':'User unbanned');load()}catch(e){toast(e.message)}})
+ document.querySelectorAll('[data-closeroom]').forEach(b=>b.onclick=async()=>{if(!confirm('Close room '+b.dataset.closeroom+'?'))return;try{await api('/admin/close-room',{code:b.dataset.closeroom});toast('Room closed');load()}catch(e){toast(e.message)}})
+}
+$('refreshAll').onclick=load
+load()
+</script></html>`
 
 let b2Cache=null
 async function b2Auth(env){
@@ -319,16 +530,18 @@ export default {async fetch(req,env){const DB=env.DB,BUCKET=env.BUCKET||(env.B2_
  for(const schema of [
   'callbuf(k TEXT PRIMARY KEY,payload TEXT,expires INTEGER)',
   'lounges (code TEXT PRIMARY KEY, state TEXT, rev INTEGER, expires INTEGER)',
-  'members (email TEXT PRIMARY KEY,name TEXT,avatar INTEGER,salt TEXT,hash TEXT,attempts INTEGER,blocked INTEGER,photo TEXT,pid TEXT,photo_v INTEGER,xp INTEGER,streak INTEGER,last_day TEXT,pro_until INTEGER,ref_code TEXT,referred_by TEXT,ref_count INTEGER)',
+  'members (email TEXT PRIMARY KEY,name TEXT,avatar INTEGER,salt TEXT,hash TEXT,attempts INTEGER,blocked INTEGER,photo TEXT,pid TEXT,photo_v INTEGER,xp INTEGER,streak INTEGER,last_day TEXT,pro_until INTEGER,ref_code TEXT,referred_by TEXT,ref_count INTEGER,trial_used INTEGER,banned INTEGER,theme TEXT,created_at INTEGER)',
   'sessions(token TEXT PRIMARY KEY,email TEXT,until INTEGER)',
   'films(key TEXT PRIMARY KEY,room TEXT,owner TEXT,size INTEGER,mime TEXT,parts INTEGER,expires INTEGER)',
-  'payments(id TEXT PRIMARY KEY,email TEXT,name TEXT,plan TEXT,amount INTEGER,utr TEXT UNIQUE,status TEXT,created_at INTEGER,resolved_at INTEGER)'
+  'payments(id TEXT PRIMARY KEY,email TEXT,name TEXT,plan TEXT,amount INTEGER,utr TEXT UNIQUE,status TEXT,created_at INTEGER,resolved_at INTEGER)',
+  'settings(k TEXT PRIMARY KEY,v TEXT)'
  ])await DB.prepare('CREATE TABLE IF NOT EXISTS '+schema).bind().run()
- for(const col of ['photo TEXT','pid TEXT','photo_v INTEGER','xp INTEGER','streak INTEGER','last_day TEXT','pro_until INTEGER','ref_code TEXT','referred_by TEXT','ref_count INTEGER']){
+ for(const col of ['photo TEXT','pid TEXT','photo_v INTEGER','xp INTEGER','streak INTEGER','last_day TEXT','pro_until INTEGER','ref_code TEXT','referred_by TEXT','ref_count INTEGER','trial_used INTEGER','banned INTEGER','theme TEXT','created_at INTEGER']){
   try{await DB.prepare('ALTER TABLE members ADD COLUMN '+col).bind().run()}catch{}
  }
  ready=true
  }
+ if(path==='/admin'&&req.method==='GET')return new Response(adminHtml,{headers:{'content-type':'text/html;charset=utf-8','Cache-Control':'no-cache',...secH}})
  if(path.startsWith('/dp/')&&req.method==='GET'){
   const pid=path.slice(4).replace(/[^A-Za-z0-9_-]/g,'')
   if(!pid||!DB)return new Response('Not found',{status:404})
@@ -339,24 +552,43 @@ export default {async fetch(req,env){const DB=env.DB,BUCKET=env.BUCKET||(env.B2_
   return new Response(bin,{headers:{'Content-Type':m[1],'Cache-Control':'public, max-age=31536000, immutable',...secH}})
  }
  if(path==='/pro-config'&&req.method==='GET'){
-  return json({upiId:String(env.UPI_ID||'').trim(),upiName:String(env.UPI_NAME||'SquadRoom').trim(),plans:Object.values(proPlans)})
+  const cfg=await getSettings(DB,env)
+  return json({
+   upiId:cfg.upiId,upiName:cfg.upiName,customQr:cfg.customQr||'',
+   offerBanner:cfg.offerBanner||'',announceBanner:cfg.announceBanner||'',
+   trialDays:Number(cfg.trialDays||0),
+   hasCoupon:!!(cfg.couponCode&&Number(cfg.couponPct)>0),
+   freeUploadMb:Number(cfg.freeUploadMb||100),proUploadMb:Number(cfg.proUploadMb||1024),
+   freeRoomCap:Number(cfg.freeRoomCap||4),proRoomCap:Number(cfg.proRoomCap||12),
+   freeQueueCap:Number(cfg.freeQueueCap||3),proQueueCap:Number(cfg.proQueueCap||25),
+   refNeed:Number(cfg.refNeed||3),refDays:Number(cfg.refDays||3),
+   plans:(cfg.plans||defaultSettings.plans).filter(p=>p.enabled!==false)
+  })
  }
  if(path==='/pro/my-payments'&&req.method==='GET'){
   const u=await getSessionMember(req,DB)
   if(!u)return fail('Sign in required',401)
-  const r=await DB.prepare('SELECT id,plan,amount,utr,status,created_at,resolved_at FROM payments WHERE email=? ORDER BY created_at DESC LIMIT 6').bind(u.email).all()
+  const r=await DB.prepare('SELECT id,plan,amount,utr,status,created_at,resolved_at FROM payments WHERE email=? ORDER BY created_at DESC LIMIT 8').bind(u.email).all()
   return json({payments:r.results||[],user:userView(u,env)})
  }
  if(path==='/admin/overview'&&req.method==='GET'){
   const u=await getSessionMember(req,DB)
-  if(!u||!isAdmin(u.email,env))return fail('Admin access only',403)
+  if(!u||!isAdmin(u.email,env))return fail('Admin access only. Sign in with your Admin Gmail on SquadRoom first.',403)
   const now=Date.now()
+  const cfg=await getSettings(DB,env,true)
   const usersCnt=(await DB.prepare('SELECT COUNT(*) as n FROM members').bind().first())?.n||0
   const proCnt=(await DB.prepare('SELECT COUNT(*) as n FROM members WHERE COALESCE(pro_until,0)>?').bind(now).first())?.n||0
   const rev=(await DB.prepare("SELECT COALESCE(SUM(amount),0) as s FROM payments WHERE status='approved'").bind().first())?.s||0
-  const pending=(await DB.prepare("SELECT id,email,name,plan,amount,utr,status,created_at FROM payments WHERE status='pending' ORDER BY created_at DESC LIMIT 40").bind().all()).results||[]
-  const recent=(await DB.prepare("SELECT id,email,name,plan,amount,utr,status,created_at,resolved_at FROM payments WHERE status!='pending' ORDER BY resolved_at DESC LIMIT 20").bind().all()).results||[]
-  return json({stats:{users:usersCnt,proUsers:proCnt,pendingCount:pending.length,revenue:rev},pending,recent})
+  const pending=(await DB.prepare("SELECT id,email,name,plan,amount,utr,status,created_at FROM payments WHERE status='pending' ORDER BY created_at DESC LIMIT 50").bind().all()).results||[]
+  const recent=(await DB.prepare("SELECT id,email,name,plan,amount,utr,status,created_at,resolved_at FROM payments WHERE status!='pending' ORDER BY resolved_at DESC LIMIT 25").bind().all()).results||[]
+  const uRows=(await DB.prepare('SELECT email,name,avatar,photo,pid,photo_v,xp,streak,pro_until,ref_count,trial_used,banned FROM members ORDER BY COALESCE(pro_until,0) DESC, COALESCE(xp,0) DESC LIMIT 200').bind().all()).results||[]
+  const users=uRows.map(r=>({email:r.email,name:r.name,photo:publicPhoto(r),xp:Number(r.xp||0),streak:Number(r.streak||0),pro:Number(r.pro_until||0)>now,pro_until:Number(r.pro_until||0),ref_count:Number(r.ref_count||0),trial_used:Number(r.trial_used||0)===1,banned:Number(r.banned||0)===1}))
+  const rRows=(await DB.prepare('SELECT code,state,expires FROM lounges WHERE expires>? ORDER BY expires DESC LIMIT 50').bind(now).all()).results||[]
+  const rooms=[]
+  for(const rr of rRows){
+   try{const st=JSON.parse(rr.state);if(st.people?.length)rooms.push({code:rr.code,mode:st.mode,people:st.people.length,host:st.people[0]?.name||'Host',isPublic:!!st.isPublic,expires:rr.expires})}catch{}
+  }
+  return json({stats:{users:usersCnt,proUsers:proCnt,pendingCount:pending.length,revenue:rev,liveRooms:rooms.length},pending,recent,settings:cfg,users,rooms})
  }
  if((path==='/auth/google'||path==='/auth/google/callback')&&req.method==='GET')return googleAuth(req,DB,env,url,path)
  if(/^\/(part|film)\//.test(path))return media(req,DB,BUCKET,url)
@@ -367,15 +599,18 @@ export default {async fetch(req,env){const DB=env.DB,BUCKET=env.BUCKET||(env.B2_
   const u=await getSessionMember(req,DB)
   if(!u)return fail('Sign in to edit profile',401)
   const body=await req.json()
-  let nextName=u.name,nextAv=Number(u.avatar)||0,nextPhoto=u.photo||'',nextVer=Number(u.photo_v||0)
+  let nextName=u.name,nextAv=Number(u.avatar)||0,nextPhoto=u.photo||'',nextVer=Number(u.photo_v||0),nextTheme=u.theme||'blue'
   if(typeof body.name==='string'){const n=body.name.trim().slice(0,20);if(n.length>=1)nextName=n}
   if(Number.isInteger(body.avatar)&&body.avatar>=0&&body.avatar<=5)nextAv=body.avatar
+  if(typeof body.theme==='string'&&['blue','gold','emerald','rose','midnight'].includes(body.theme)){
+   if(body.theme==='blue'||Number(u.pro_until||0)>Date.now())nextTheme=body.theme
+  }
   if(body.photo===''){nextPhoto='';nextVer=Date.now()}
   else if(typeof body.photo==='string'){
    if(!/^data:image\/(jpeg|webp|png);base64,[A-Za-z0-9+/=]+$/.test(body.photo)||body.photo.length>56000)return fail('Photo too large or invalid format')
    nextPhoto=body.photo;nextVer=Date.now()
   }
-  await DB.prepare('UPDATE members SET name=?,avatar=?,photo=?,photo_v=? WHERE email=?').bind(nextName,nextAv,nextPhoto,nextVer,u.email).run()
+  await DB.prepare('UPDATE members SET name=?,avatar=?,photo=?,photo_v=?,theme=? WHERE email=?').bind(nextName,nextAv,nextPhoto,nextVer,nextTheme,u.email).run()
   const updated=await DB.prepare('SELECT * FROM members WHERE email=?').bind(u.email).first()
   return json({user:userView(updated,env)})
  }
@@ -384,26 +619,94 @@ export default {async fetch(req,env){const DB=env.DB,BUCKET=env.BUCKET||(env.B2_
   const u=await getSessionMember(req,DB)
   if(!u)return json({ok:false})
   const body=await req.json().catch(()=>({}))
-  const pts=Math.max(1,Math.min(25,Math.floor(Number(body.pts)||0)))
+  const base=Math.max(1,Math.min(25,Math.floor(Number(body.pts)||0)))
+  const pts=Number(u.pro_until||0)>Date.now()?base*2:base
   const nextXp=Number(u.xp||0)+pts
   await DB.prepare('UPDATE members SET xp=? WHERE email=?').bind(nextXp,u.email).run()
   return json({ok:true,xp:nextXp,streak:Number(u.streak||0)})
+ }
+ if(path==='/pro/check-coupon'){
+  const cfg=await getSettings(DB,env)
+  const body=await req.json()
+  const code=String(body.code||'').trim().toUpperCase()
+  if(!cfg.couponCode||!Number(cfg.couponPct)||code!==cfg.couponCode.toUpperCase())return fail('Invalid or expired promo code')
+  return json({ok:true,code:cfg.couponCode,pct:Number(cfg.couponPct)})
+ }
+ if(path==='/pro/start-trial'){
+  if(!rateOk(req,'trial',5,60000))return fail('Slow down',429)
+  const u=await getSessionMember(req,DB)
+  if(!u)return fail('Sign in first to start your Free Trial.',401)
+  const cfg=await getSettings(DB,env)
+  const days=Number(cfg.trialDays||0)
+  if(days<=0)return fail('Free trial is not active right now.')
+  if(Number(u.trial_used||0)===1)return fail('You have already used your free trial on this account.')
+  const now=Date.now()
+  const nextUntil=Math.max(now,Number(u.pro_until||0))+days*86400000
+  await DB.prepare('UPDATE members SET pro_until=?,trial_used=1 WHERE email=?').bind(nextUntil,u.email).run()
+  const updated=await DB.prepare('SELECT * FROM members WHERE email=?').bind(u.email).first()
+  return json({ok:true,days,user:userView(updated,env,now)})
  }
  if(path==='/pro/submit'){
   if(!rateOk(req,'prosub',8,60000))return fail('Too many submissions. Wait a minute.',429)
   const u=await getSessionMember(req,DB)
   if(!u)return fail('Sign in first so Pro stays saved to your account.',401)
-  if(!env.UPI_ID)return fail('UPI payments are not configured yet.')
+  const cfg=await getSettings(DB,env)
+  if(!cfg.upiId&&!cfg.customQr)return fail('UPI payments are not configured yet.')
   const body=await req.json()
-  const plan=proPlans[body.plan]
+  const plan=(cfg.plans||defaultSettings.plans).find(x=>x.id===body.plan&&x.enabled!==false)
   if(!plan)return fail('Choose a valid plan')
+  let finalAmt=Number(plan.price)
+  const cp=String(body.coupon||'').trim().toUpperCase()
+  if(cp&&cfg.couponCode&&cp===cfg.couponCode.toUpperCase()&&Number(cfg.couponPct)>0){
+   finalAmt=Math.max(1,Math.round(finalAmt*(100-Number(cfg.couponPct))/100))
+  }
   const utr=String(body.utr||'').trim().toUpperCase().replace(/[^A-Z0-9]/g,'')
   if(utr.length<10||utr.length>22)return fail('Enter a valid 12-digit UPI UTR / Reference number')
   const exists=await DB.prepare('SELECT id FROM payments WHERE utr=?').bind(utr).first()
   if(exists)return fail('This UTR number has already been submitted.')
   const pid=uid(),now=Date.now()
-  await DB.prepare('INSERT INTO payments(id,email,name,plan,amount,utr,status,created_at,resolved_at) VALUES(?,?,?,?,?,?,?,?,0)').bind(pid,u.email,u.name,plan.id,plan.price,utr,'pending',now).run()
+  await DB.prepare('INSERT INTO payments(id,email,name,plan,amount,utr,status,created_at,resolved_at) VALUES(?,?,?,?,?,?,?,?,0)').bind(pid,u.email,u.name,plan.id,finalAmt,utr,'pending',now).run()
   return json({ok:true,id:pid})
+ }
+ if(path==='/admin/settings'){
+  const u=await getSessionMember(req,DB)
+  if(!u||!isAdmin(u.email,env))return fail('Admin access only',403)
+  const body=await req.json()
+  const cur=await getSettings(DB,env,true)
+  const next={...cur}
+  if(typeof body.upiId==='string')next.upiId=body.upiId.trim().slice(0,100)
+  if(typeof body.upiName==='string')next.upiName=body.upiName.trim().slice(0,60)||'SquadRoom'
+  if(typeof body.customQr==='string'){
+   if(body.customQr==='')next.customQr=''
+   else if(/^data:image\/(jpeg|webp|png);base64,[A-Za-z0-9+/=]+$/.test(body.customQr)&&body.customQr.length<=90000)next.customQr=body.customQr
+  }
+  if(typeof body.offerBanner==='string')next.offerBanner=body.offerBanner.trim().slice(0,120)
+  if(typeof body.announceBanner==='string')next.announceBanner=body.announceBanner.trim().slice(0,140)
+  if(body.trialDays!==undefined)next.trialDays=Math.max(0,Math.min(30,Math.floor(Number(body.trialDays)||0)))
+  if(typeof body.couponCode==='string')next.couponCode=body.couponCode.trim().toUpperCase().replace(/[^A-Z0-9]/g,'').slice(0,16)
+  if(body.couponPct!==undefined)next.couponPct=Math.max(0,Math.min(80,Math.floor(Number(body.couponPct)||0)))
+  if(body.freeUploadMb!==undefined)next.freeUploadMb=Math.max(10,Math.min(500,Math.floor(Number(body.freeUploadMb)||100)))
+  if(body.proUploadMb!==undefined)next.proUploadMb=Math.max(100,Math.min(1024,Math.floor(Number(body.proUploadMb)||1024)))
+  if(body.freeRoomCap!==undefined)next.freeRoomCap=Math.max(2,Math.min(12,Math.floor(Number(body.freeRoomCap)||4)))
+  if(body.proRoomCap!==undefined)next.proRoomCap=Math.max(4,Math.min(30,Math.floor(Number(body.proRoomCap)||12)))
+  if(body.freeQueueCap!==undefined)next.freeQueueCap=Math.max(1,Math.min(20,Math.floor(Number(body.freeQueueCap)||3)))
+  if(body.proQueueCap!==undefined)next.proQueueCap=Math.max(5,Math.min(50,Math.floor(Number(body.proQueueCap)||25)))
+  if(body.refNeed!==undefined)next.refNeed=Math.max(1,Math.min(20,Math.floor(Number(body.refNeed)||3)))
+  if(body.refDays!==undefined)next.refDays=Math.max(1,Math.min(30,Math.floor(Number(body.refDays)||3)))
+  if(Array.isArray(body.plans)&&body.plans.length){
+   next.plans=body.plans.slice(0,4).map(p=>({
+    id:String(p.id||'plan').replace(/[^a-z0-9]/g,'').slice(0,12)||'plan',
+    label:String(p.label||'Pro Plan').trim().slice(0,24),
+    days:Math.max(1,Math.min(365,Math.floor(Number(p.days)||30))),
+    price:Math.max(1,Math.min(9999,Math.floor(Number(p.price)||49))),
+    mrp:Math.max(1,Math.min(9999,Math.floor(Number(p.mrp)||99))),
+    tag:String(p.tag||'').trim().slice(0,18),
+    enabled:p.enabled!==false
+   }))
+  }
+  await DB.prepare("INSERT OR REPLACE INTO settings(k,v) VALUES('app',?)").bind(JSON.stringify(next)).run()
+  cfgCache=next;cfgCacheAt=Date.now()
+  return json({ok:true,settings:next})
  }
  if(path==='/admin/review'){
   const u=await getSessionMember(req,DB)
@@ -414,7 +717,8 @@ export default {async fetch(req,env){const DB=env.DB,BUCKET=env.BUCKET||(env.B2_
   if(pay.status!=='pending')return fail('Already processed')
   const now=Date.now()
   if(body.action==='approve'){
-   const days=proPlans[pay.plan]?.days||30
+   const cfg=await getSettings(DB,env)
+   const days=(cfg.plans||defaultSettings.plans).find(x=>x.id===pay.plan)?.days||30
    const target=await DB.prepare('SELECT pro_until FROM members WHERE email=?').bind(pay.email).first()
    const nextUntil=Math.max(now,Number(target?.pro_until||0))+days*86400000
    await DB.prepare('UPDATE members SET pro_until=? WHERE email=?').bind(nextUntil,pay.email).run()
@@ -439,6 +743,31 @@ export default {async fetch(req,env){const DB=env.DB,BUCKET=env.BUCKET||(env.B2_
   await DB.prepare('UPDATE members SET pro_until=? WHERE email=?').bind(nextUntil,targetEmail).run()
   return json({ok:true,pro_until:nextUntil})
  }
+ if(path==='/admin/user-action'){
+  const u=await getSessionMember(req,DB)
+  if(!u||!isAdmin(u.email,env))return fail('Admin access only',403)
+  const body=await req.json()
+  const email=String(body.email||'').trim().toLowerCase()
+  if(body.action==='ban'){
+   if(isAdmin(email,env))return fail('Cannot ban an admin account')
+   await DB.prepare('UPDATE members SET banned=1 WHERE email=?').bind(email).run()
+   await DB.prepare('DELETE FROM sessions WHERE email=?').bind(email).run()
+  }else if(body.action==='unban'){
+   await DB.prepare('UPDATE members SET banned=0 WHERE email=?').bind(email).run()
+  }else if(body.action==='resetTrial'){
+   await DB.prepare('UPDATE members SET trial_used=0 WHERE email=?').bind(email).run()
+  }else return fail('Invalid action')
+  return json({ok:true})
+ }
+ if(path==='/admin/close-room'){
+  const u=await getSessionMember(req,DB)
+  if(!u||!isAdmin(u.email,env))return fail('Admin access only',403)
+  const body=await req.json()
+  const code=String(body.code||'').trim().toUpperCase()
+  await DB.prepare('DELETE FROM lounges WHERE code=?').bind(code).run()
+  await DB.prepare('UPDATE films SET expires=0 WHERE room=?').bind(code).run()
+  return json({ok:true})
+ }
  if(!rateOk(req,'room',120,10000))return fail('Too many requests. Slow down.',429)
  const raw=await req.text()
  if(raw.length>160000)return fail('Too large')
@@ -459,7 +788,9 @@ export default {async fetch(req,env){const DB=env.DB,BUCKET=env.BUCKET||(env.B2_
  let p=s.people.find(a=>a.id===id)
  const existing=!!p; if(!p){
  if(!['create','join'].includes(op)||s.locked||s.banned.includes(id))return fail('Room closed or access removed')
- if(s.people.length>=(s.mode===modes[7]?30:6))return fail('Room is full')
+ const cfg=await getSettings(DB,env)
+ const cap=s.mode===modes[7]?30:(s.people[0]?.pro?Number(cfg.proRoomCap||12):Number(cfg.freeRoomCap||4))
+ if(s.people.length>=cap)return fail(s.people[0]?.pro?'Room is full':'Free rooms fit '+cap+' people. Upgrade to Pro for up to '+cfg.proRoomCap+' people!')
  const user=await auth(req,DB,env,'/room')
  if(op==='create'&&room.length<8&&!user?.pro)return fail('Custom short room codes require SquadRoom Pro.')
  p={id,avatar:user?.avatar??-1,photo:user?.photo||'',pro:!!user?.pro,name:user?.name||String(name||'Guest').trim().slice(0,20)||'Guest',key:crypto.randomUUID(),last:0}
@@ -497,7 +828,7 @@ export default {async fetch(req,env){const DB=env.DB,BUCKET=env.BUCKET||(env.B2_
  return json({packets:other?JSON.parse(other.payload).filter(a=>a.sid===target.call.sid):[]})
  }
  if(op==='upload'&&s.mode===modes[5]){
- const mime=typeof d.mime==='string'&&/^(video|audio)\//.test(d.mime)?d.mime:'video/mp4';if(!BUCKET)return fail('Backblaze B2 / R2 storage not connected');const maxSz=p.pro?1073741824:157286400;if(!Number.isInteger(d.size)||d.size<1||d.size>maxSz)return fail(p.pro?'Choose a video or audio file up to 1 GB':'Free cloud uploads are up to 150 MB. Upgrade to Pro for 1 GB or use Local File Sync (4K)!')
+ const mime=typeof d.mime==='string'&&/^(video|audio)\//.test(d.mime)?d.mime:'video/mp4';if(!BUCKET)return fail('Backblaze B2 / R2 storage not connected');const cfg=await getSettings(DB,env);const maxMb=p.pro?Number(cfg.proUploadMb||1024):Number(cfg.freeUploadMb||100);const maxSz=maxMb*1048576;if(!Number.isInteger(d.size)||d.size<1||d.size>maxSz)return fail(p.pro?'Choose a video or audio file up to '+maxMb+' MB':'Free cloud uploads are up to '+maxMb+' MB. Upgrade to Pro for '+cfg.proUploadMb+' MB or use Local File Sync (4K)!')
  await cleanup(DB,BUCKET)
  const key=uid()
  if((await DB.prepare('SELECT count(*) as n FROM films WHERE room=? AND expires>?').bind(room,now).first()).n>=3)return fail('Finish your current upload or wait for it to expire.')
@@ -556,7 +887,7 @@ export default {async fetch(req,env){const DB=env.DB,BUCKET=env.BUCKET||(env.B2_
  }
  else if(op==='mode'&&host&&modes.includes(d))reset(s,d)
  else if(op==='callState'&&typeof d.sid==='string'&&/^[a-f0-9]{4,40}$/.test(d.sid)){
- if(s.mode===modes[7]&&!host&&!(s.seats||[]).includes(p.key))return fail('Ask Admin for a seat first');if(!p.call&&s.people.filter(x=>x.call).length>=(s.mode===modes[7]?6:4))return fail('Call full')
+ if(s.mode===modes[7]&&!host&&!(s.seats||[]).includes(p.key))return fail('Ask Admin for a seat first');const maxCall=(s.mode===modes[7]||s.people[0]?.pro||p.pro)?6:4;if(!p.call&&s.people.filter(x=>x.call).length>=maxCall)return fail('Call full')
  p.call={pub:typeof d.pub==='string'?d.pub.slice(0,100):'',sid:d.sid,began:p.call?.sid===d.sid?p.call.began:now,time:now,camera:!!d.camera,muted:!!d.muted,sharing:!!d.sharing}
  }else if(op==='hang'){if(p.call?.sid===d.sid)delete p.call}
  else if(op==='react'&&Number.isInteger(d)&&d>=0&&d<6)s.reaction={i:d,t:now,name:p.name}
@@ -591,7 +922,7 @@ export default {async fetch(req,env){const DB=env.DB,BUCKET=env.BUCKET||(env.B2_
  else return fail('Paste a valid YouTube or video URL')
  }else if(s.mode===modes[5]&&op==='queueAdd'&&d&&typeof d.url==='string'){
  if(!Array.isArray(s.queue))s.queue=[]
- if(s.queue.length>=25)return fail('Queue full (max 25)')
+ const cfg=await getSettings(DB,env);const qCap=(p.pro||s.people[0]?.pro)?Number(cfg.proQueueCap||25):Number(cfg.freeQueueCap||3);if(s.queue.length>=qCap)return fail((p.pro||s.people[0]?.pro)?'Queue full (max '+qCap+')':'Free queue holds '+qCap+' videos. Upgrade to Pro for up to '+cfg.proQueueCap+'!')
  const u=d.url.trim(),ytm=u.match(/(?:youtu\.be\/|youtube\.com\/(?:watch\?v=|embed\/|shorts\/|live\/))([a-zA-Z0-9_-]{11})/)
  let item=null
  if(ytm)item={id:uid(),key:'yt:'+ytm[1],yt:ytm[1],name:String(d.name||'YouTube · '+ytm[1]).slice(0,80),by:p.name}
@@ -749,14 +1080,15 @@ async function quickJoinPublic(code){
  $('code').value=code;dialog('join')
 }
 function tab(i){
- if(i===4)return accountSheet()
  if(i===1)return dialog('create',5)
- const isGroups=i===2
- $('hero').hidden=i===3||isGroups
- $('exploreHead').hidden=isGroups
- $('cards').hidden=isGroups
+ const isGroups=i===2,isProfile=i===4
+ $('hero').hidden=i===3||isGroups||isProfile
+ $('exploreHead').hidden=isGroups||isProfile
+ $('cards').hidden=isGroups||isProfile
  $('groupsView').hidden=!isGroups
+ $('profileView').hidden=!isProfile
  if(isGroups){$('recentWrap').hidden=true;loadPublicGroups()}
+ else if(isProfile){$('recentWrap').hidden=true;renderProfileView()}
  else{$('heading').textContent=i===3?'Arcade':'Explore activities';renderRecent()}
  document.querySelectorAll('.dock button').forEach((b,n)=>b.classList.toggle('active',i===n))
  window.scrollTo({top:0,behavior:'smooth'})
@@ -772,13 +1104,14 @@ async function authAPI(path,data={}){
 let avatar=0
 const gSvg='<svg class=gico viewBox="0 0 24 24" aria-hidden="true"><path fill="#4285F4" d="M23.49 12.27c0-.79-.07-1.54-.2-2.27H12v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"/><path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96H1.29v3.09C3.26 21.3 7.31 24 12 24z"/><path fill="#FBBC05" d="M5.27 14.29A7.12 7.12 0 0 1 4.89 12c0-.79.14-1.56.38-2.29V6.62H1.29A11.99 11.99 0 0 0 0 12c0 1.94.46 3.77 1.29 5.38l3.98-3.09z"/><path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"/></svg>'
 
-// Zero-Dependency Pure-JS QR Code Renderer (Verified Byte Mode ECC-L, V1..V6 up to 134 bytes)
-function drawQR(canvas,text){
- const V=[null,[1,19,7,1,[]],[2,34,10,1,[6,18]],[3,55,15,1,[6,22]],[4,80,20,1,[6,26]],[5,108,26,1,[6,30]],[6,136,18,2,[6,34]]]
+// Verified Pure-JS Inline SVG QR Code Generator (Byte Mode ECC-L, Versions 1..10, up to 271 bytes)
+function makeQrSvg(text){
+ const V=[null,[1,19,7,1,19,0,0,[]],[2,34,10,1,34,0,0,[6,18]],[3,55,15,1,55,0,0,[6,22]],[4,80,20,1,80,0,0,[6,26]],[5,108,26,1,108,0,0,[6,30]],[6,136,18,2,68,0,0,[6,34]],[7,156,20,2,78,0,0,[6,22,38]],[8,194,24,2,97,0,0,[6,24,42]],[9,232,30,2,116,0,0,[6,26,46]],[10,274,18,2,68,2,69,[6,28,50]]]
+ const VB={7:0x07C94,8:0x085BC,9:0x09A99,10:0x0A4D3}
  const raw=new TextEncoder().encode(text)
- const vi=V.slice(1).find(x=>raw.length+2<=x[1])
- if(!vi)return false
- const [ver,tot,ecc,blks,align]=vi,sz=ver*4+17
+ const vi=V.slice(1).find(x=>4+(x[0]<=9?8:16)+8*raw.length<=x[1]*8)
+ if(!vi)return ''
+ const [ver,tot,ecc,b1,l1,b2,l2,align]=vi,sz=ver*4+17,lb=ver<=9?8:16
  const mul=(a,b)=>{let r=0;for(let i=0;i<8;i++){if(b&1)r^=a;const hi=a&128;a=(a<<1)&255;if(hi)a^=29;b>>=1}return r}
  const rs=(data,deg)=>{
   let p=[1],e=1
@@ -788,26 +1121,31 @@ function drawQR(canvas,text){
   return rem
  }
  const bits=[],push=(val,n)=>{for(let i=n-1;i>=0;i--)bits.push((val>>i)&1)}
- push(4,4);push(raw.length,8);for(const b of raw)push(b,8)
+ push(4,4);push(raw.length,lb);for(const b of raw)push(b,8)
  for(let i=0,m=Math.min(4,tot*8-bits.length);i<m;i++)bits.push(0)
  while(bits.length%8)bits.push(0)
  const cw=[]
  for(let i=0;i<bits.length;i+=8){let v=0;for(let j=0;j<8;j++)v=(v<<1)|bits[i+j];cw.push(v)}
  for(let pi=0;cw.length<tot;pi++)cw.push(pi&1?0x11:0xEC)
- const blen=tot/blks,db=[],eb=[]
- for(let b=0;b<blks;b++){const d=cw.slice(b*blen,(b+1)*blen);db.push(d);eb.push(rs(d,ecc))}
- const fcw=[]
- for(let i=0;i<blen;i++)for(let b=0;b<blks;b++)fcw.push(db[b][i])
- for(let i=0;i<ecc;i++)for(let b=0;b<blks;b++)fcw.push(eb[b][i])
+ const db=[],eb=[];let off=0
+ for(let b=0;b<b1;b++){const d=cw.slice(off,off+l1);off+=l1;db.push(d);eb.push(rs(d,ecc))}
+ for(let b=0;b<b2;b++){const d=cw.slice(off,off+l2);off+=l2;db.push(d);eb.push(rs(d,ecc))}
+ const fcw=[],maxD=Math.max(...db.map(x=>x.length))
+ for(let i=0;i<maxD;i++)for(const d of db)if(i<d.length)fcw.push(d[i])
+ for(let i=0;i<ecc;i++)for(const e of eb)fcw.push(e[i])
  const m=Array.from({length:sz},()=>Array(sz).fill(-1)),fn=Array.from({length:sz},()=>Array(sz).fill(false))
  const setf=(r,c,v)=>{if(r>=0&&r<sz&&c>=0&&c<sz){m[r][c]=v?1:0;fn[r][c]=true}}
  const finder=(r,c)=>{for(let dr=-1;dr<=7;dr++)for(let dc=-1;dc<=7;dc++)setf(r+dr,c+dc,dr>=0&&dr<=6&&dc>=0&&dc<=6&&(dr===0||dr===6||dc===0||dc===6||(dr>=2&&dr<=4&&dc>=2&&dc<=4)))}
  finder(0,0);finder(0,sz-7);finder(sz-7,0)
  for(let i=8;i<sz-8;i++){setf(6,i,i%2===0);setf(i,6,i%2===0)}
- for(const r of align)for(const c of align){if(fn[r][c])continue;for(let dr=-2;dr<=2;dr++)for(let dc=-2;dc<=2;dc++)setf(r+dr,c+dc,Math.max(Math.abs(dr),Math.abs(dc))!==1)}
+ for(const r of align)for(const c of align){
+  if((r===6&&(c===6||c===align[align.length-1]))||(r===align[align.length-1]&&c===6))continue
+  for(let dr=-2;dr<=2;dr++)for(let dc=-2;dc<=2;dc++)setf(r+dr,c+dc,Math.max(Math.abs(dr),Math.abs(dc))!==1)
+ }
  for(let i=0;i<9;i++)if(i!==6){setf(8,i,0);setf(i,8,0)}
  for(let i=0;i<8;i++){setf(8,sz-1-i,0);setf(sz-1-i,8,0)}
  setf(sz-8,8,1)
+ if(ver>=7){const vb=VB[ver];for(let i=0;i<18;i++){const bit=(vb>>i)&1,a=Math.floor(i/3),b=sz-11+(i%3);setf(a,b,bit);setf(b,a,bit)}}
  const bs=[];for(const by of fcw)for(let i=7;i>=0;i--)bs.push((by>>i)&1)
  let bi=0,up=true
  for(let c=sz-1;c>0;c-=2){
@@ -825,70 +1163,157 @@ function drawQR(canvas,text){
  const c1=[[8,0],[8,1],[8,2],[8,3],[8,4],[8,5],[8,7],[8,8],[7,8],[5,8],[4,8],[3,8],[2,8],[1,8],[0,8]]
  const c2=[[sz-1,8],[sz-2,8],[sz-3,8],[sz-4,8],[sz-5,8],[sz-6,8],[sz-7,8],[8,sz-8],[8,sz-7],[8,sz-6],[8,sz-5],[8,sz-4],[8,sz-3],[8,sz-2],[8,sz-1]]
  for(let i=0;i<15;i++){const bit=(fmt>>(14-i))&1;m[c1[i][0]][c1[i][1]]=bit;m[c2[i][0]][c2[i][1]]=bit}
- const pad=3,sc=Math.floor(canvas.width/(sz+pad*2))||4,dim=(sz+pad*2)*sc
- canvas.width=canvas.height=dim
- const g=canvas.getContext('2d');g.fillStyle='#fff';g.fillRect(0,0,dim,dim);g.fillStyle='#111216'
- for(let r=0;r<sz;r++)for(let c=0;c<sz;c++)if(m[r][c])g.fillRect((c+pad)*sc,(r+pad)*sc,sc,sc)
- return true
+ let path=''
+ for(let r=0;r<sz;r++)for(let c=0;c<sz;c++)if(m[r][c])path+='M'+(c+3)+','+(r+3)+'h1v1h-1z'
+ const dim=sz+6
+ return '<svg class=qrSvg viewBox="0 0 '+dim+' '+dim+'" role=img aria-label="UPI QR Code"><rect width="'+dim+'" height="'+dim+'" fill="#fff"/><path d="'+path+'" fill="#111216"/></svg>'
+}
+
+let appCfg=null
+async function loadAppConfig(){
+ try{
+  const r=await fetch('/pro-config')
+  appCfg=await r.json()
+  const ab=$('announceBar')
+  if(ab){
+   const txt=appCfg?.announceBanner||''
+   ab.hidden=!txt
+   if(txt)ab.innerHTML='<span>'+esc(txt)+'</span><button type=button id=annGoPro class=annBtn>Explore Pro →</button>'
+   if($('annGoPro'))on('annGoPro',openProModal)
+  }
+  if(!$('profileView').hidden)renderProfileView()
+ }catch{}
+}
+loadAppConfig()
+
+const profileThemes={
+ blue:{label:'Ocean',grad:'linear-gradient(135deg,#0A84FF,#1d4ed8)'},
+ gold:{label:'Royal Gold',grad:'linear-gradient(135deg,#f59e0b,#b45309)'},
+ emerald:{label:'Emerald',grad:'linear-gradient(135deg,#10b981,#047857)'},
+ rose:{label:'Sunset',grad:'linear-gradient(135deg,#f43f5e,#be123c)'},
+ midnight:{label:'Midnight',grad:'linear-gradient(135deg,#334155,#0f172a)'}
+}
+
+async function handleDpUpload(file,btn){
+ if(!file)return
+ if(btn){btn.disabled=true;btn.textContent='…'}
+ try{
+  const bmp=await createImageBitmap(file)
+  const side=Math.min(bmp.width,bmp.height),sx=(bmp.width-side)/2,sy=(bmp.height-side)/2
+  const cv=document.createElement('canvas');cv.width=180;cv.height=180
+  cv.getContext('2d').drawImage(bmp,sx,sy,side,side,0,0,180,180);bmp.close?.()
+  let q=0.84,photo=cv.toDataURL('image/jpeg',q)
+  while(photo.length>52000&&q>0.35){q-=0.12;photo=cv.toDataURL('image/jpeg',q)}
+  await authAPI('profile',{photo})
+  renderProfileView();toast('Profile photo updated everywhere!')
+ }catch(err){toast(err.message||'Could not update photo')}
+}
+
+function renderProfileView(){
+ const box=$('profileView')
+ if(!box)return
+ const st=getStats()
+ if(!account){
+  box.innerHTML='<div class=npCard style="text-align:center;padding:28px 20px"><div class=npHeroAv>👤</div><h2 style="margin:10px 0 6px">Sign in to SquadRoom</h2><p class=muted style="max-width:340px;margin:0 auto 18px">Save your custom profile photo, Level, XP, Daily Streak, and unlock SquadRoom Pro across all devices.</p><button type=button id=pvGoogle class=googleBtn style="max-width:320px;margin:0 auto 10px">'+gSvg+'<span>Continue with Google</span></button><div class=row style="justify-content:center;gap:10px;margin-top:8px"><button type=button id=pvLogin class=primary>Log in with Email</button><button type=button id=pvSignup>Create Account</button></div></div><div class=npList><div class=npRow><span>🌙 Dark Mode</span><button type=button id=pvThemeBtn>'+(document.body.classList.contains('dark')?'On':'Off')+'</button></div><a class=npRow href=/privacy><span>🔒 Privacy Policy</span><i>›</i></a><a class=npRow href=/terms><span>📄 Terms &amp; Conditions</span><i>›</i></a><a class=npRow href=/refund><span>💳 Refund Policy</span><i>›</i></a></div>'
+  on('pvGoogle',()=>{const b=$('pvGoogle');b.disabled=true;b.lastElementChild.textContent='Opening Google…';location.href='/auth/google'})
+  on('pvLogin',()=>accountSheet('login'))
+  on('pvSignup',()=>accountSheet('signup'))
+  on('pvThemeBtn',()=>{theme(!document.body.classList.contains('dark'));renderProfileView()})
+  return
+ }
+ const th=profileThemes[account.theme]||profileThemes.blue
+ const proDays=account.pro?Math.max(1,Math.ceil((account.pro_until-Date.now())/86400000)):0
+ const refNeed=Number(appCfg?.refNeed||3),refDays=Number(appCfg?.refDays||3),refProg=account.ref_count%refNeed
+ const refUrl=location.origin+'/?ref='+encodeURIComponent(account.ref_code)
+ const trialDays=Number(appCfg?.trialDays||0),canTrial=!account.pro&&!account.trial_used&&trialDays>0
+ const minPrice=Math.min(...((appCfg?.plans||[{price:19}]).map(p=>p.price)))
+ const dpEl=account.photo
+  ?'<img class="npAvImg'+(account.pro?' proRing':'')+'" src="'+esc(account.photo)+'" referrerpolicy=no-referrer alt="">'
+  :'<div class="npAvImg npAvTxt'+(account.pro?' proRing':'')+'">'+esc(face(account))+'</div>'
+ const themeSwatches=Object.entries(profileThemes).map(([k,v])=>'<button type=button class="swBtn'+(account.theme===k?' active':'')+'" data-pth="'+k+'" style="background:'+v.grad+'" title="'+v.label+(k!=='blue'&&!account.pro?' (Pro)':'')+'">'+(account.theme===k?'✓':(k!=='blue'&&!account.pro?'🔒':''))+'</button>').join('')
+
+ box.innerHTML=
+  '<div class=npCard>'+
+   '<div class=npCover style="background:'+th.grad+'">'+(account.pro?'<span class=npProPill>👑 PRO MEMBER · '+proDays+'d left</span>':'<span class=npFreePill>FREE ACCOUNT</span>')+'</div>'+
+   '<div class=npHead>'+
+    '<div class=npAvBox>'+dpEl+'<button type=button id=pvChangeDp class=npCamBtn title="Change profile photo" aria-label="Change photo">📷</button><input id=pvDpFile type=file accept="image/*" style="position:fixed;top:-9999px;opacity:0"></div>'+
+    '<div class=npIdentity><div class=npNameRow><h2>'+esc(account.name)+proTag(account)+'</h2><button type=button id=pvEditName class=tinyBtn title="Edit name">✏️</button></div><p class=muted style="margin:2px 0 0;font-size:13px">'+esc(account.email)+'</p>'+(account.photo?'<button type=button id=pvRemoveDp class=npLinkBtn>Remove photo</button>':'')+'</div>'+
+   '</div>'+
+   '<div class=npStats>'+
+    '<div class=npStat><b>⭐ Lv.'+st.lv+'</b><small>'+st.xp+' XP'+(account.pro?' · 2x':'')+'</small></div>'+
+    '<div class=npStat><b>🔥 '+st.streak+'</b><small>Day Streak</small></div>'+
+    '<div class=npStat><b>🎁 '+account.ref_count+'</b><small>Friends Invited</small></div>'+
+   '</div>'+
+   '<div class=npXpWrap><div class=xpTop><small>Progress to Level '+(st.lv+1)+'</small><small>'+st.prog+' / 100 XP</small></div><div class=xpTrack><div class=xpFill style=width:'+st.prog+'%></div></div></div>'+
+  '</div>'+
+
+  '<div class="npProBox'+(account.pro?' isPro':'')+'">'+
+   '<div class=npProTop><div><b>'+(account.pro?'👑 SquadRoom Pro Active':'⚡ Upgrade to SquadRoom Pro')+'</b><small>'+(account.pro?proDays+' day'+(proDays===1?'':'s')+' remaining · 1080p HD · 1 GB Cloud · 2x XP':'1080p60 HD Calls · 1 GB Movies · Custom Room Codes · 4 Camera Filters · 2x XP · From ₹'+minPrice)+'</small></div>'+
+   '<div class=npProBtns>'+(canTrial?'<button type=button id=pvTrialBtn class=trialBtn>🎁 '+trialDays+'-Day Free Trial</button>':'')+'<button type=button id=pvGoPro class=primary>'+(account.pro?'Extend Pro':'Go Pro')+'</button></div></div>'+
+   (appCfg?.offerBanner&&!account.pro?'<div class=npOfferTag>'+esc(appCfg.offerBanner)+'</div>':'')+
+  '</div>'+
+
+  '<div class=npCard style="padding:16px 18px"><div class=xpTop style="margin-bottom:8px"><b>🎁 Invite &amp; Earn Free Pro</b><span>'+refProg+'/'+refNeed+' friends → '+refDays+'d Pro</span></div><div class=xpTrack><div class=xpFill style=width:'+Math.round(refProg*100/refNeed)+'%></div></div><div class=npRefBar><code>'+esc(account.ref_code)+'</code><div class=row style="gap:6px"><button type=button id=pvCopyRef>Copy Link</button><a class="btnWa primary" target=_blank rel=noopener href="https://wa.me/?text='+encodeURIComponent('Join me on SquadRoom for Watch Party, HD Video Calls & Games! Sign up with my invite link: '+refUrl)+'">WhatsApp</a></div></div></div>'+
+
+  '<div class=npList>'+
+   (account.admin?'<a class="npRow npAdminRow" href=/admin target=_blank rel=noopener><span>👑 <b>Owner Admin Dashboard</b><small style="display:block;font-size:12px;opacity:.85">Pricing, Discounts, Free Trial, UPI QR, Users &amp; Live Rooms</small></span><i>↗</i></a>':'')+
+   '<div class=npRow><span>🎨 Profile Cover Theme'+(account.pro?'':' <span class=proTag>PRO</span>')+'</span><div class=swRow>'+themeSwatches+'</div></div>'+
+   '<div class=npRow><span>🌙 Dark Mode</span><button type=button id=pvThemeBtn>'+(document.body.classList.contains('dark')?'Dark':'Light')+'</button></div>'+
+   '<a class=npRow href=/privacy><span>🔒 Privacy Policy</span><i>›</i></a>'+
+   '<a class=npRow href=/terms><span>📄 Terms of Service</span><i>›</i></a>'+
+   '<a class=npRow href=/refund><span>💳 Refund Policy</span><i>›</i></a>'+
+   '<button type=button id=pvLogout class="npRow npDangerRow"><span>🚪 Log Out</span><i>›</i></button>'+
+  '</div>'
+
+ on('pvChangeDp',()=>$('pvDpFile').click())
+ $('pvDpFile').onchange=()=>handleDpUpload($('pvDpFile').files[0],$('pvChangeDp'))
+ if($('pvRemoveDp'))on('pvRemoveDp',async()=>{try{await authAPI('profile',{photo:''});renderProfileView();toast('Profile photo removed')}catch(e){toast(e.message)}})
+ on('pvEditName',async()=>{
+  const next=prompt('New display name (max 20 chars):',account.name)
+  if(!next||!next.trim()||next.trim()===account.name)return
+  try{await authAPI('profile',{name:next.trim()});localStorage.setItem('nick',account.name);renderProfileView();toast('Display name updated!')}catch(e){toast(e.message)}
+ })
+ on('pvGoPro',openProModal)
+ if($('pvTrialBtn'))on('pvTrialBtn',startFreeTrial)
+ on('pvCopyRef',async()=>{try{await navigator.clipboard.writeText(refUrl);toast('Invite link copied!')}catch{prompt('Copy invite link',refUrl)}})
+ on('pvThemeBtn',()=>{theme(!document.body.classList.contains('dark'));renderProfileView()})
+ box.querySelectorAll('[data-pth]').forEach(b=>b.onclick=async()=>{
+  const k=b.dataset.pth
+  if(k!=='blue'&&!account.pro){toast('Custom Profile Themes unlock with SquadRoom Pro!');return openProModal()}
+  try{await authAPI('profile',{theme:k});renderProfileView();toast('Profile theme updated!')}catch(e){toast(e.message)}
+ })
+ on('pvLogout',async()=>{
+  try{
+   await authAPI('logout')
+   localStorage.removeItem('nick');localStorage.removeItem('sr_xp');localStorage.removeItem('sr_streak');localStorage.removeItem('sr_day')
+   renderProfileView();toast('Logged out · Sign back in anytime to resume Level & Pro')
+  }catch{toast('Logout failed')}
+ })
+}
+
+async function startFreeTrial(){
+ if(!account)return accountSheet('login')
+ try{
+  const res=await fetch('/pro/start-trial',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})
+  const r=await res.json()
+  if(r.error)throw Error(r.error)
+  account=r.user;profile();renderProfileView()
+  if($('proModal').open)$('proModal').close()
+  toast('🎉 '+r.days+'-Day Free Pro Trial Activated!')
+ }catch(err){toast(err.message)}
 }
 
 function accountSheet(page='login'){
+ if(account&&!room){$('auth').close();return tab(4)}
  const reg=page==='signup',a=$('authContent')
- const st=getStats()
  if(account){
-  const bigAv=account.photo?'<img class=bigAvImg src="'+esc(account.photo)+'" referrerpolicy=no-referrer alt="">':'<div class=bigFace>'+esc(face(account))+'</div>'
-  const proDays=account.pro?Math.max(1,Math.ceil((account.pro_until-Date.now())/86400000)):0
-  const refProg=account.ref_count%3
-  const refUrl=location.origin+'/?ref='+encodeURIComponent(account.ref_code)
-  const xpCard='<div class=xpBox><div class=xpTop><b>⭐ Level '+st.lv+'</b><span>🔥 '+st.streak+' Day Streak · '+st.xp+' XP</span></div><div class=xpTrack><div class=xpFill style=width:'+st.prog+'%></div></div></div>'
-  const proBanner=account.pro
-   ?'<div class="proCard active"><div><b>👑 SquadRoom Pro Active</b><small>'+proDays+' day'+(proDays===1?'':'s')+' left · 1 GB Upload · Custom Codes</small></div><button type=button id=openProBtn>Extend</button></div>'
-   :'<div class=proCard><div><b>⚡ Upgrade to SquadRoom Pro</b><small>1 GB Cloud Movies · Custom Room Codes · 👑 Badge · From ₹19</small></div><button type=button id=openProBtn class=primary>Go Pro</button></div>'
-  const refCard='<div class=refBox><div class=xpTop><b>🎁 Invite &amp; Earn Free Pro</b><span>'+refProg+'/3 friends → 3 Days Pro</span></div><div class=xpTrack><div class=xpFill style=width:'+Math.round(refProg*100/3)+'%></div></div><div class=refRow><code>'+esc(account.ref_code)+'</code><button type=button id=copyRefBtn>Copy Invite Link</button></div></div>'
-  a.innerHTML='<div class=dpWrap>'+bigAv+'<div class=dpBtns><button type=button id=changeDpBtn class=glassBtn>📷 Change Photo</button>'+(account.photo?'<button type=button id=removeDpBtn class=glassBtn>Remove</button>':'')+'</div><input id=dpFile type=file accept="image/*" style="position:fixed;top:-9999px;opacity:0"></div>'+
-   '<div class=nameRow><h2>'+esc(account.name)+proTag(account)+'</h2><button type=button id=editNickBtn class=tinyBtn title="Edit display name">✏️</button></div>'+
-   '<p class=muted style="margin:2px 0 12px">'+esc(account.email)+'</p>'+xpCard+proBanner+refCard+
-   (account.admin?'<button type=button id=openAdminBtn class=adminOpenBtn>👑 Owner Admin Panel</button>':'')+
-   '<button type=button id=logout style="width:100%;margin-top:10px">Log out</button>'
+  const st=getStats()
+  a.innerHTML='<div style="text-align:center">'+(account.photo?'<img class=bigAvImg src="'+esc(account.photo)+'" referrerpolicy=no-referrer alt="">':'<div class=bigFace>'+esc(face(account))+'</div>')+'<h2 style="margin:6px 0 2px">'+esc(account.name)+proTag(account)+'</h2><p class=muted style="margin:0 0 12px">'+esc(account.email)+'</p><div class=xpBox><div class=xpTop><b>⭐ Level '+st.lv+'</b><span>🔥 '+st.streak+'d · '+st.xp+' XP</span></div><div class=xpTrack><div class=xpFill style=width:'+st.prog+'%></div></div></div><div class=row style="gap:8px"><button type=button id=inRoomPro class=primary style="flex:1">'+(account.pro?'👑 Pro Active':'⚡ Go Pro')+'</button>'+(account.admin?'<a class="btnAdminLink" href=/admin target=_blank rel=noopener>👑 Admin</a>':'')+'</div></div>'
   if(!$('auth').open)$('auth').showModal()
-  on('changeDpBtn',()=>$('dpFile').click())
-  $('dpFile').onchange=async()=>{
-   const f=$('dpFile').files[0];if(!f)return
-   $('dpFile').value=''
-   const btn=$('changeDpBtn');btn.disabled=true;btn.textContent='Saving…'
-   try{
-    const bmp=await createImageBitmap(f)
-    const side=Math.min(bmp.width,bmp.height),sx=(bmp.width-side)/2,sy=(bmp.height-side)/2
-    const cv=document.createElement('canvas');cv.width=160;cv.height=160
-    cv.getContext('2d').drawImage(bmp,sx,sy,side,side,0,0,160,160);bmp.close?.()
-    let q=0.82,photo=cv.toDataURL('image/jpeg',q)
-    while(photo.length>50000&&q>0.35){q-=0.12;photo=cv.toDataURL('image/jpeg',q)}
-    await authAPI('profile',{photo})
-    accountSheet();toast('Profile photo updated everywhere!')
-   }catch(err){toast(err.message||'Could not update photo');btn.disabled=false;btn.textContent='📷 Change Photo'}
-  }
-  if($('removeDpBtn'))on('removeDpBtn',async()=>{
-   try{await authAPI('profile',{photo:''});accountSheet();toast('Profile photo removed')}catch(err){toast(err.message)}
-  })
-  on('editNickBtn',async()=>{
-   const next=prompt('New display name (max 20 chars):',account.name)
-   if(!next||!next.trim()||next.trim()===account.name)return
-   try{await authAPI('profile',{name:next.trim()});localStorage.setItem('nick',account.name);accountSheet();toast('Display name updated!')}catch(err){toast(err.message)}
-  })
-  on('copyRefBtn',async()=>{
-   try{await navigator.clipboard.writeText(refUrl);toast('Referral link copied! Share on WhatsApp.')}catch{prompt('Copy invite link',refUrl)}
-  })
-  on('openProBtn',()=>{$('auth').close();openProModal()})
-  if($('openAdminBtn'))on('openAdminBtn',()=>{$('auth').close();openAdminModal()})
-  return on('logout',async()=>{
-   try{
-    await authAPI('logout')
-    localStorage.removeItem('nick');localStorage.removeItem('sr_xp');localStorage.removeItem('sr_streak');localStorage.removeItem('sr_day')
-    $('auth').close();toast('Logged out · Sign back in anytime to resume XP & Pro')
-   }catch{toast('Logout failed')}
-  })
+  on('inRoomPro',()=>{$('auth').close();openProModal()})
+  return
  }
- a.innerHTML='<h2>'+(reg?'Create account':'Welcome back')+'</h2><p>'+(reg?'Sign up in one tap to save your Profile Photo, Level, XP &amp; Pro Pass.':'Log in to restore your saved Profile Photo, Level, XP &amp; Streak.')+'</p><button type=button id=googleBtn class=googleBtn>'+gSvg+'<span>Continue with Google</span></button><div class=authOr><span>or with email</span></div><form id=credentials>'+(reg?'<div id=faces>'+faces.map((v,i)=>'<button type=button data-avatar="'+i+'">'+v+'</button>').join('')+'</div><label>Display name<input name=name maxlength=20 required></label>':'')+'<label>Email<input type=email name=email autocomplete=email maxlength=180 required></label><label>Password<input type=password minlength=8 maxlength=128 name=pass placeholder="At least 8 characters" autocomplete="'+(reg?'new':'current')+'-password" required></label><p id=authError></p><button class=primary>'+(reg?'Sign up':'Log in')+'</button></form><button id=switch>'+(reg?'Already registered? Log in':'Create account')+'</button>'
+ a.innerHTML='<h2>'+(reg?'Create account':'Welcome back')+'</h2><p>'+(reg?'Sign up in one tap to save your Photo, Level, XP &amp; Pro Pass.':'Log in to restore your saved Photo, Level, XP &amp; Streak.')+'</p><button type=button id=googleBtn class=googleBtn>'+gSvg+'<span>Continue with Google</span></button><div class=authOr><span>or with email</span></div><form id=credentials>'+(reg?'<div id=faces>'+faces.map((v,i)=>'<button type=button data-avatar="'+i+'">'+v+'</button>').join('')+'</div><label>Display name<input name=name maxlength=20 required></label>':'')+'<label>Email<input type=email name=email autocomplete=email maxlength=180 required></label><label>Password<input type=password minlength=8 maxlength=128 name=pass placeholder="At least 8 characters" autocomplete="'+(reg?'new':'current')+'-password" required></label><p id=authError></p><button class=primary>'+(reg?'Sign up':'Log in')+'</button></form><button id=switch>'+(reg?'Already registered? Log in':'Create account')+'</button>'
  if(!$('auth').open)$('auth').showModal()
  on('googleBtn',()=>{const b=$('googleBtn');b.disabled=true;b.lastElementChild.textContent='Opening Google…';location.href='/auth/google'})
  on('switch',()=>accountSheet(reg?'login':'signup'))
@@ -900,7 +1325,7 @@ function accountSheet(page='login'){
   e.preventDefault();let btn=e.target.querySelector('.primary');btn.disabled=true
   try{
    const payload={...Object.fromEntries(new FormData(e.target)),avatar,ref:localStorage.getItem('sr_ref')||''}
-   await authAPI(page,payload);localStorage.setItem('nick',account.name);$('auth').close();toast('Welcome, '+name)
+   await authAPI(page,payload);localStorage.setItem('nick',account.name);$('auth').close();if(!$('profileView').hidden)renderProfileView();toast('Welcome, '+name)
   }catch(err){$('authError').textContent=err.message}finally{btn.disabled=false}
  }
 }
@@ -908,106 +1333,80 @@ on('authClose',()=>$('auth').close())
 authAPI('me').then(()=>{
  if(!account){name=localStorage.getItem('nick')||'Guest';profile()}
  else{localStorage.setItem('nick',account.name)}
+ if(!$('profileView').hidden)renderProfileView()
  const qp=new URLSearchParams(location.search)
  if(qp.get('gwelcome')){toast('Welcome, '+name+'! Signed in with Google');history.replaceState(null,'',location.pathname+location.hash)}
  else if(qp.get('auth_err')){toast(qp.get('auth_err'));history.replaceState(null,'',location.pathname+location.hash)}
 }).catch(()=>toast('Guest mode'))
 
-// ⚡ SquadRoom Pro (Direct UPI QR + App Link + UTR Verification)
-let proCfg=null,selPlan='month'
+// ⚡ SquadRoom Pro Checkout (Dynamic Prices, % OFF, Free Trial, Promo Code & Crisp SVG UPI QR)
+let proCfg=null,selPlan='month',appliedCoupon=null
 async function openProModal(){
- if(!account){toast('Sign in with Google or Email first to link Pro to your account.');return accountSheet('login')}
+ if(!account){toast('Sign in with Google or Email first so Pro stays linked to your account.');return accountSheet('login')}
  const body=$('proContent')
- body.innerHTML='<p class=muted>Loading SquadRoom Pro plans…</p>'
+ body.innerHTML='<p class=muted style="text-align:center;padding:24px 0">Loading SquadRoom Pro…</p>'
  if(!$('proModal').open)$('proModal').showModal()
  try{
   const [cRes,pRes]=await Promise.all([fetch('/pro-config'),fetch('/pro/my-payments')])
-  proCfg=await cRes.json()
+  proCfg=await cRes.json();appCfg=proCfg
   const pData=await pRes.json()
-  if(pData.user){account=pData.user;profile()}
+  if(pData.user){account=pData.user;profile();if(!$('profileView').hidden)renderProfileView()}
+  const plans=proCfg.plans||[]
+  if(plans.length&&!plans.some(x=>x.id===selPlan))selPlan=(plans[1]||plans[0]).id
   renderProModal(pData.payments||[])
- }catch{body.innerHTML='<p class=muted>Unable to load Pro details. Try again.</p>'}
+ }catch{body.innerHTML='<p class=muted>Unable to load Pro details. Check your internet and try again.</p>'}
 }
 function renderProModal(myPays=[]){
  const body=$('proContent')
- const plans=proCfg?.plans||[{id:'week',label:'Weekly Pass',days:7,price:19},{id:'month',label:'Monthly Pro',days:30,price:49}]
- const plan=plans.find(x=>x.id===selPlan)||plans[1]
- const upiId=proCfg?.upiId||'',upiName=proCfg?.upiName||'SquadRoom'
- const upiUrl=upiId?'upi://pay?pa='+encodeURIComponent(upiId)+'&pn='+encodeURIComponent(upiName)+'&am='+plan.price+'&cu=INR&tn='+encodeURIComponent('SquadRoom '+plan.label):''
- const perks='<ul class=proPerks><li>☁️ <b>1 GB Cloud Movie Upload</b> (Free: 150 MB)</li><li>✨ <b>Custom Room Codes</b> (e.g. MOVIE99, CHILL)</li><li>⏳ <b>24-Hour Rooms</b> + Priority Live Stage Listing</li><li>👑 <b>Verified PRO Badge</b> across rooms &amp; chat</li></ul>'
- const planBtns='<div class=planRow>'+plans.map(p=>'<button type=button class="planBtn'+(p.id===plan.id?' active':'')+'" data-plan="'+p.id+'"><b>'+esc(p.label)+'</b><span>₹'+p.price+'</span><small>'+p.days+' days · No auto-debit</small></button>').join('')+'</div>'
- const payArea=upiId
-  ?'<div class=upiBox><div class=upiTop><canvas id=upiQr width=176 height=176></canvas><div class=upiMeta><b>Step 1 · Pay ₹'+plan.price+' via UPI</b><small>Scan QR with GPay, PhonePe, Paytm or tap below</small><div class=upiBtns><a class="upiPayLink primary" href="'+upiUrl+'">Pay ₹'+plan.price+' in UPI App</a><button type=button id=copyUpiBtn>Copy UPI ID</button></div><code class=upiCode>'+esc(upiId)+'</code></div></div><form id=utrForm class=utrForm><label>Step 2 · Enter 12-Digit UPI UTR / Ref Number<input id=utrInput name=utr placeholder="e.g. 436512345678" minlength=10 maxlength=22 required autocomplete=off></label><button class=primary type=submit id=utrSubBtn style="width:100%;margin-top:10px">Submit UTR for Verification</button></form></div>'
-  :'<div class=upiBox><p class=muted style="margin:0">Direct UPI checkout is being configured by the admin. Check back shortly!</p></div>'
+ const plans=proCfg?.plans?.length?proCfg.plans:[{id:'week',label:'Weekly Pass',days:7,price:19,mrp:39,tag:'Starter'},{id:'month',label:'Monthly Pro',days:30,price:49,mrp:99,tag:'Most Popular'}]
+ const plan=plans.find(x=>x.id===selPlan)||plans[0]
+ const basePrice=Number(plan.price)
+ const finalPrice=appliedCoupon?Math.max(1,Math.round(basePrice*(100-appliedCoupon.pct)/100)):basePrice
+ const upiId=proCfg?.upiId||'',upiName=proCfg?.upiName||'SquadRoom',customQr=proCfg?.customQr||''
+ const upiUrl=upiId?'upi://pay?pa='+encodeURIComponent(upiId)+'&pn='+encodeURIComponent(upiName)+'&am='+finalPrice+'&cu=INR&tn=SquadRoomPro':''
+ const trialDays=Number(proCfg?.trialDays||0),canTrial=!account?.pro&&!account?.trial_used&&trialDays>0
+ const qrVisual=customQr?'<img class=qrSvg src="'+customQr+'" alt="UPI QR">':(upiUrl?makeQrSvg(upiUrl):'')
+
+ const offerHtml=proCfg?.offerBanner?'<div class=proOfferBar>'+esc(proCfg.offerBanner)+'</div>':''
+ const trialHtml=canTrial?'<div class=trialBanner><div><b>🎁 Try Pro FREE for '+trialDays+' Day'+(trialDays===1?'':'s')+'</b><small>Instant activation · No UPI or card needed</small></div><button type=button id=modalTrialBtn class=trialBtn>Start Free Trial</button></div>':''
+ const perks='<div class=perkGrid><span>🎬 1080p60 HD Calls &amp; Share</span><span>☁️ '+Math.round((proCfg?.proUploadMb||1024)/102.4)/10+' GB Cloud Movies</span><span>✨ Custom Room Codes</span><span>👥 Up to '+(proCfg?.proRoomCap||12)+' People Rooms</span><span>🎵 '+(proCfg?.proQueueCap||25)+'-Video Queue + Speed</span><span>🎨 4 Live Camera Filters</span><span>⏳ 24-Hour Room Life</span><span>👑 PRO Ring, Themes &amp; 2x XP</span></div>'
+ const planBtns='<div class=planRow style="grid-template-columns:repeat('+Math.min(3,plans.length)+',minmax(0,1fr))">'+plans.map(p=>{
+  const off=p.mrp>p.price?Math.round((p.mrp-p.price)*100/p.mrp):0
+  return '<button type=button class="planBtn'+(p.id===plan.id?' active':'')+'" data-plan="'+p.id+'">'+(off?'<em class=offTag>'+off+'% OFF</em>':'')+'<b>'+esc(p.label)+'</b><div class=priceLine><span>₹'+p.price+'</span>'+(p.mrp>p.price?'<s>₹'+p.mrp+'</s>':'')+'</div><small>'+p.days+' days'+(p.tag?' · '+esc(p.tag):'')+'</small></button>'
+ }).join('')+'</div>'
+ const couponHtml=proCfg?.hasCoupon?'<div class=couponRow><input id=couponInp placeholder="Have a promo code?" value="'+esc(appliedCoupon?.code||'')+'"><button type=button id=applyCouponBtn>'+(appliedCoupon?'✓ '+appliedCoupon.pct+'% OFF':'Apply')+'</button></div>':''
+ const payArea=(upiId||customQr)
+  ?'<div class=upiBox><div class=upiTop><div class=qrCard>'+qrVisual+'<small class=qrAmt>Scan &amp; Pay ₹'+finalPrice+'</small></div><div class=upiMeta><b>Step 1 · Pay ₹'+finalPrice+' via any UPI app</b><small>GPay, PhonePe, Paytm, BHIM · 0% extra fee · No auto-debit</small><div class=upiBtns>'+(upiUrl?'<a class="upiPayLink primary" href="'+upiUrl+'">Pay ₹'+finalPrice+' in UPI App</a>':'')+(upiId?'<button type=button id=copyUpiBtn>Copy UPI ID</button>':'')+'</div>'+(upiId?'<code class=upiCode>UPI: '+esc(upiId)+'</code>':'')+'</div></div><form id=utrForm class=utrForm><label>Step 2 · Paste 12-Digit UPI UTR / Ref Number<input id=utrInput name=utr placeholder="e.g. 436512345678" minlength=10 maxlength=22 required autocomplete=off></label><button class=primary type=submit id=utrSubBtn style="width:100%;margin-top:10px">Submit ₹'+finalPrice+' UTR &amp; Activate Pro</button></form></div>'
+  :'<div class=upiBox><p class=muted style="margin:0">UPI ID is not set yet.'+(account?.admin?' Open <a href=/admin target=_blank style="color:var(--accent)">Owner Admin Dashboard → UPI &amp; QR</a> to add your UPI ID.':'')+'</p></div>'
  const hist=myPays.length?'<div class=payHist><h4>Your Payment Requests</h4>'+myPays.map(x=>'<div class=payRow><span><b>₹'+x.amount+'</b> · '+esc(x.plan)+' · UTR '+esc(x.utr)+'</span><span class="pstat '+x.status+'">'+esc(x.status)+'</span></div>').join('')+'</div>':''
- body.innerHTML='<h2>👑 SquadRoom Pro</h2><p class=muted style="margin:4px 0 12px">One-time UPI pass · Instant activation once verified</p>'+perks+planBtns+payArea+hist
+
+ body.innerHTML='<h2 style="margin:0 0 4px">👑 SquadRoom Pro</h2><p class=muted style="margin:0 0 12px;font-size:13px">Unlock the full VIP experience · One-time UPI pass</p>'+offerHtml+trialHtml+perks+planBtns+couponHtml+payArea+hist
  body.querySelectorAll('[data-plan]').forEach(b=>b.onclick=()=>{selPlan=b.dataset.plan;renderProModal(myPays)})
- if(upiId&&$('upiQr'))drawQR($('upiQr'),upiUrl)
+ if($('modalTrialBtn'))on('modalTrialBtn',startFreeTrial)
+ if($('applyCouponBtn'))on('applyCouponBtn',async()=>{
+  const code=$('couponInp').value.trim().toUpperCase()
+  if(!code){appliedCoupon=null;return renderProModal(myPays)}
+  try{
+   const r=await (await fetch('/pro/check-coupon',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code})})).json()
+   if(r.error)throw Error(r.error)
+   appliedCoupon=r;toast('Promo '+r.code+' applied! Extra '+r.pct+'% OFF');renderProModal(myPays)
+  }catch(e){appliedCoupon=null;toast(e.message)}
+ })
  if($('copyUpiBtn'))on('copyUpiBtn',async()=>{try{await navigator.clipboard.writeText(upiId);toast('UPI ID copied: '+upiId)}catch{prompt('Copy UPI ID',upiId)}})
  if($('utrForm'))$('utrForm').onsubmit=async e=>{
   e.preventDefault()
   const utr=$('utrInput').value.trim(),btn=$('utrSubBtn')
   btn.disabled=true;btn.textContent='Submitting…'
   try{
-   const res=await fetch('/pro/submit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({plan:plan.id,utr})})
+   const res=await fetch('/pro/submit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({plan:plan.id,utr,coupon:appliedCoupon?.code||''})})
    const r=await res.json();if(r.error)throw Error(r.error)
    toast('UTR submitted! Pro activates as soon as verified.')
    openProModal()
-  }catch(err){toast(err.message);btn.disabled=false;btn.textContent='Submit UTR for Verification'}
+  }catch(err){toast(err.message);btn.disabled=false;btn.textContent='Submit ₹'+finalPrice+' UTR & Activate Pro'}
  }
 }
 on('proClose',()=>$('proModal').close())
 $('proModal').onclick=e=>{if(e.target===$('proModal'))$('proModal').close()}
-
-// 👑 Built-in Owner Admin Panel (Approve UPI UTRs + View Revenue + Grant Pro)
-async function openAdminModal(){
- const body=$('adminContent')
- body.innerHTML='<p class=muted>Loading dashboard…</p>'
- if(!$('adminModal').open)$('adminModal').showModal()
- try{
-  const res=await fetch('/admin/overview')
-  const d=await res.json()
-  if(d.error)throw Error(d.error)
-  const st=d.stats
-  const statsHtml='<div class=admStats><div><b>'+st.users+'</b><small>Users</small></div><div><b>'+st.proUsers+'</b><small>Active Pro</small></div><div><b>'+st.pendingCount+'</b><small>Pending</small></div><div><b>₹'+st.revenue+'</b><small>Earned</small></div></div>'
-  const pendHtml=d.pending.length
-   ?d.pending.map(p=>'<div class=admRow><div><b>'+esc(p.name)+' · ₹'+p.amount+' ('+esc(p.plan)+')</b><small>'+esc(p.email)+' · UTR: <code>'+esc(p.utr)+'</code></small></div><div class=admActs><button type=button class=primary data-admok="'+p.id+'">✓ Approve</button><button type=button class=danger data-admno="'+p.id+'">✕</button></div></div>').join('')
-   :'<p class=muted>No pending UPI payments right now.</p>'
-  const recHtml=d.recent.length
-   ?'<div class=payHist><h4>Recent Processed</h4>'+d.recent.map(p=>'<div class=payRow><span>'+esc(p.email)+' · ₹'+p.amount+' · '+esc(p.utr)+'</span><span class="pstat '+p.status+'">'+esc(p.status)+'</span></div>').join('')+'</div>'
-   :''
-  body.innerHTML='<h2>👑 Owner Admin Panel</h2>'+statsHtml+'<h4 style="margin:14px 0 8px">Pending UPI Verifications</h4>'+pendHtml+
-   '<form id=grantForm class=grantForm><h4>Quick Grant / Revoke Pro</h4><div class=row><input name=email type=email placeholder="User email" required><input name=days type=number min=0 max=365 value=30 style="max-width:86px" required><button class=primary type=submit>Apply</button></div><small class=muted>Set days to 0 to revoke Pro.</small></form>'+recHtml
-  body.querySelectorAll('[data-admok]').forEach(b=>b.onclick=async()=>{
-   b.disabled=true
-   try{
-    const r=await (await fetch('/admin/review',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:b.dataset.admok,action:'approve'})})).json()
-    if(r.error)throw Error(r.error)
-    toast('Approved! Pro activated for user.');openAdminModal()
-   }catch(err){toast(err.message);b.disabled=false}
-  })
-  body.querySelectorAll('[data-admno]').forEach(b=>b.onclick=async()=>{
-   if(!confirm('Reject this UPI payment?'))return
-   b.disabled=true
-   try{
-    const r=await (await fetch('/admin/review',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:b.dataset.admno,action:'reject'})})).json()
-    if(r.error)throw Error(r.error)
-    toast('Payment rejected.');openAdminModal()
-   }catch(err){toast(err.message);b.disabled=false}
-  })
-  $('grantForm').onsubmit=async e=>{
-   e.preventDefault()
-   const fd=Object.fromEntries(new FormData(e.target))
-   try{
-    const r=await (await fetch('/admin/grant',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:fd.email,days:+fd.days})})).json()
-    if(r.error)throw Error(r.error)
-    toast(+fd.days?'Pro granted for '+fd.days+' days!':'Pro revoked.');openAdminModal()
-   }catch(err){toast(err.message)}
-  }
- }catch(err){body.innerHTML='<p class=muted>'+esc(err.message)+'</p>'}
-}
-on('adminClose',()=>$('adminModal').close())
-$('adminModal').onclick=e=>{if(e.target===$('adminModal'))$('adminModal').close()}
 function chatToggle(){chatOpen=!chatOpen;$('drawer').hidden=!chatOpen;$('dot').hidden=true;if(chatOpen){$('msgs').scrollTop=$('msgs').scrollHeight;$('msg').focus()}}
 on('hideChat',chatToggle);on('chatBtn',chatToggle)
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&chatOpen)chatToggle()})
@@ -1067,6 +1466,7 @@ function watch(a){
   }
   $('speed').onchange=()=>{
    const r=Number($('speed').value)||1
+   if(r!==1&&!account?.pro&&!s.people[0]?.pro){$('speed').value='1';toast('Custom playback speed (0.5x–2x) unlocks with SquadRoom Pro!');return openProModal()}
    if(s.film?.yt&&ytPlayer?.setPlaybackRate){ytPlayer.setPlaybackRate(r);send('video',{key:s.film.key,time:ytPlayer.getCurrentTime?.()||0,playing:ytPlayer.getPlayerState?.()===1,rate:r})}
    else if($('movie')&&!$('movie').hidden){$('movie').playbackRate=r;send('video',{key:s.film.key,time:$('movie').currentTime,playing:!$('movie').paused&&!$('movie').ended,rate:r})}
   }
@@ -1228,7 +1628,7 @@ for(let i=0;i<3;i++)box(261+i*2,126+i*2,28,2,['#7f3850','#f1814f','#522440'][i])
 for(let a=0;a<3;a++)for(let i=-10;i<=10;i++){let n=Math.max(0,23-a*6-Math.abs(i)*2+Math.sin(i)*4);box(276+i,126-n,1,Math.ceil(n),['#fe5636','#ffa523','#fff29e'][a])}
 for(let i=0;i<14;i++)box(264+r()*27,87+r()*25,1,2,'#ffdb60')
 }
-landscape()
+requestAnimationFrame(landscape)
 const icons=['','<path d="M6 5l7 7m0-7l-7 7M22 23l6 6m0-6l-6 6"/><circle cx="25" cy="9" r="4"/><circle cx="9" cy="25" r="4"/>','<path d="M20 2L6 20h10l-2 12 14-19H18z"/>','<rect x="7" y="5" width="20" height="25" rx="4" transform="rotate(12 17 17)"/><path d="M17 21c-11-8-2-12 0-8 4-4 10 2 0 8Z"/>','<path d="M4 15v5m6-11v16m7-21v26m7-21v16m6-10v5"/>','<rect x="3" y="6" width="28" height="22" rx="5"/><path d="M14 12l8 5-8 5z"/>','<path d="M5 29l2-8L24 4q2-2 6 4L13 27zM20 8l6 6M7 21l6 6"/>','<circle cx="17" cy="11" r="5"/><path d="M7 28a10 10 0 0120 0"/><circle cx="27" cy="14" r="3"/><circle cx="7" cy="14" r="3"/>']
 const descriptions=['','Two players','Test your squad','Break the ice','Play funny sounds','Watch together','Sketch together','Random group & seats']
 on('refreshGroups',loadPublicGroups)
@@ -1251,7 +1651,7 @@ function dialog(type,i=0){
  $('form').dataset.type=type;$('modal').showModal()
 }
 on('customCodeHint',()=>{$('modal').close();openProModal()})
-on('create',()=>dialog('create'));on('join',()=>dialog('join'));on('profile',()=>accountSheet());on('close',()=>$('modal').close())
+on('create',()=>dialog('create'));on('join',()=>dialog('join'));on('profile',()=>{if(room)accountSheet();else tab(4)});on('close',()=>$('modal').close())
 document.querySelectorAll('.card').forEach(b=>b.onclick=()=>dialog('create',+b.dataset.i))
 async function api(op,data,code=room){
  const res=await fetch('/room',{method:'POST',signal:AbortSignal.timeout?.(12000),headers:{'Content-Type':'application/json'},body:JSON.stringify({op,data,id,name,room:code,round:s?.round})})
@@ -1347,8 +1747,12 @@ function render(){
  const host=s.me===s.people[0]?.key,m=modes.indexOf(s.mode)
  $('lock').hidden=!host;$('lock').textContent=s.locked?'Unlock':'Lock';$('choose').disabled=!host;$('choose').value=s.mode
  renderModeStrip(host,m);renderPoll(host)
- $('people').innerHTML=s.people.map((p,i)=>'<span class=pchip>'+avatarHtml(p,'miniAv')+'<span>'+esc(p.name)+proTag(p)+(i?'':' ♛')+'</span>'+(host&&i?'<button data-remove="'+p.key+'">×</button>':'')+'</span>').join('')
- $('people').querySelectorAll('button').forEach(b=>b.onclick=()=>{if(confirm('Remove this person from the room?'))send('remove',b.dataset.remove)})
+ const pKey=host+':'+s.people.map(p=>p.key+p.name+(p.photo||'')+(p.pro?1:0)).join('|')
+ if($('people').dataset.pk!==pKey){
+  $('people').dataset.pk=pKey
+  $('people').innerHTML=s.people.map((p,i)=>'<span class=pchip>'+avatarHtml(p,'miniAv')+'<span>'+esc(p.name)+proTag(p)+(i?'':' ♛')+'</span>'+(host&&i?'<button data-remove="'+p.key+'">×</button>':'')+'</span>').join('')
+  $('people').querySelectorAll('button').forEach(b=>b.onclick=()=>{if(confirm('Remove this person from the room?'))send('remove',b.dataset.remove)})
+ }
  const msgs=$('msgs'),latest=s.chat.at(-1)
  if(latest&&latest.t!==lastChat){if(!chatOpen&&latest.key!==s.me)$('dot').hidden=false;cinemaFeed(latest.name,latest.text||(latest.img?'📷 Sent a photo':''));lastChat=latest.t}
  const chatKey=s.chat.length+':'+String(latest?.t||'')
@@ -1637,7 +2041,7 @@ function failure(err){
  return !navigator.mediaDevices?'Open in Chrome or Safari over HTTPS':err.name==='NotAllowedError'?'Allow microphone or camera access in site settings':err.name==='NotFoundError'?'No usable microphone or camera found':err.name==='NotReadableError'?'Device busy. Close other calling apps.':err.message||'Unable to join call'
 }
 function getMedia(constraints){return navigator.mediaDevices.getUserMedia(constraints)}
-function cameraOpts(){return {facingMode:{ideal:facing},width:{ideal:saver?640:1920},height:{ideal:saver?360:1080},frameRate:{ideal:saver?15:30,max:60}}}
+function cameraOpts(){const hd=!!account?.pro&&!saver;return {facingMode:{ideal:facing},width:{ideal:hd?1920:(saver?480:854)},height:{ideal:hd?1080:(saver?270:480)},frameRate:{ideal:hd?30:(saver?15:24),max:hd?60:30}}}
 async function enter(video){
  if(joining||local)return
  joining=true;const attempt=++epoch
@@ -1685,10 +2089,10 @@ function outAudio(){
 }
 async function boostBitrate(sender,isScreen){
  try{
-  const p=sender.getParameters()
+  const p=sender.getParameters(),pro=!!account?.pro
   if(!p.encodings||!p.encodings.length)p.encodings=[{}]
-  p.encodings[0].maxBitrate=isScreen?4000000:2500000
-  p.encodings[0].maxFramerate=isScreen?60:30
+  p.encodings[0].maxBitrate=isScreen?(pro?4500000:1800000):(pro?2500000:900000)
+  p.encodings[0].maxFramerate=isScreen?(pro?60:30):(pro?30:24)
   await sender.setParameters(p)
  }catch{}
 }
@@ -1964,7 +2368,7 @@ function drawPeople(people){
   img.hidden=!(fallback&&p.call.camera&&img.src)
   const faceEl=tile.querySelector('.face')
   const hasLiveVid=stream?.getVideoTracks().some(t=>t.readyState==='live')
-  const fKey=isScr?'scr':(p.photo||face(p));if(faceEl.dataset.fk!==fKey){faceEl.dataset.fk=fKey;if(isScr)faceEl.textContent='🖥️';else if(p.photo)faceEl.innerHTML='<img class=callDp src="'+esc(p.photo)+'" referrerpolicy=no-referrer alt="" onerror="this.outerHTML=\''+esc(face(p))+'\'">';else faceEl.textContent=face(p)}
+  const fKey=isScr?'scr':(p.photo||face(p));if(faceEl.dataset.fk!==fKey){faceEl.dataset.fk=fKey;if(isScr)faceEl.textContent='🖥️';else if(p.photo)faceEl.innerHTML='<img class="callDp'+(p.pro?' proRing':'')+'" src="'+esc(p.photo)+'" referrerpolicy=no-referrer alt="" onerror="this.outerHTML=\''+esc(face(p))+'\'">';else faceEl.textContent=face(p)}
   faceEl.hidden=isScr?!!hasLiveVid:(!img.hidden||!!(p.call.camera&&hasLiveVid))
   v.style.objectFit=isScr?(screenFill?'cover':'contain'):'cover'
   tile.querySelector('b').textContent=isScr?(p.name+(mine?' (You)':'')+' · Screen'):(p.name+(mine?' · You':'')+(p.call.muted?' · Muted':''))
@@ -2076,8 +2480,9 @@ function refreshCalls(){
  const first=active[0]
  $('call').textContent=first?'Join video':'Video call'
  $('voice').textContent=first?'Join voice':'Voice call'
- $('call').disabled=$('voice').disabled=active.length>=4||!!local||joining
- $('callNote').textContent=active.length>=4?'Call full · 4 people':first?active.length+' in the room call':'Room call · Up to 4 people'
+ const maxC=(s.mode===modes[7]||s.people[0]?.pro||account?.pro)?6:4
+ $('call').disabled=$('voice').disabled=active.length>=maxC||!!local||joining
+ $('callNote').textContent=active.length>=maxC?'Call full · '+maxC+' people':first?active.length+' in the room call':'Room call · Up to '+maxC+' people'+(account?.pro?' · 1080p HD':'')
  if(joining)return
  if(!local){
  const ring=first&&first.call.sid!==declined&&s.now-first.call.began<35000
@@ -2122,13 +2527,16 @@ function burst(){
  document.body.append(el);setTimeout(()=>el.remove(),2100)
 }
 
-// ✨ Soft Glow Camera Filter & In-Call Quick Emoji Reactions
-let glowOn=false
+// ✨ 4 Live Studio Camera Filters (Pro Perk) & In-Call Quick Emoji Reactions
+const camFilters=[['','✨ Filters'],['glowCam','✨ Soft Glow'],['warmCam','🎬 Warm Cinema'],['vividCam','🌈 Vivid HD'],['noirCam','🎞️ B&W Noir']]
+let filterIdx=0
 on('glowBtn',()=>{
- glowOn=!glowOn
- stage.classList.toggle('glowCam',glowOn)
- $('glowBtn').textContent=glowOn?'✨ Glow: ON':'✨ Soft Glow'
- toast(glowOn?'Studio Soft Glow ON':'Soft Glow OFF')
+ if(!account?.pro){toast('Live Studio Camera Filters unlock with SquadRoom Pro!');return openProModal()}
+ if(camFilters[filterIdx][0])stage.classList.remove(camFilters[filterIdx][0])
+ filterIdx=(filterIdx+1)%camFilters.length
+ if(camFilters[filterIdx][0])stage.classList.add(camFilters[filterIdx][0])
+ $('glowBtn').textContent=camFilters[filterIdx][1]
+ toast(filterIdx?'Camera Filter: '+camFilters[filterIdx][1]:'Camera Filter: Normal')
 })
 $('callReacts').innerHTML=reactions.map((v,i)=>'<button type=button data-cri="'+i+'">'+v+'</button>').join('')
 $('callReacts').onclick=e=>{const b=e.target.closest('[data-cri]');if(b){send('react',+b.dataset.cri);$('moreTools').hidden=true}}
@@ -2140,7 +2548,7 @@ $('chatQuick').onclick=e=>{const b=e.target.closest('[data-ce]');if(b){$('msg').
 
 // 👆 iOS Smooth Touch Swipe Gestures (Swipe tabs on Home + Swipe down to close Sheets & Chat)
 (()=>{
- const homeTabs=[0,2,3]
+ const homeTabs=[0,2,3,4]
  let sx=0,sy=0,st=0,curTab=0
  document.addEventListener('touchstart',e=>{
   if(e.touches.length!==1)return
@@ -2198,7 +2606,7 @@ button:hover:not(:disabled){border-color:var(--sub);filter:none}.hero button{bor
 .dock{display:flex;padding:6px;position:fixed;bottom:calc(17px + env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);z-index:4;width:min(412px,92%);border-radius:50px}
 .dock button{display:grid;gap:4px;place-items:center;font-weight:600;font-size:12px;background:transparent;flex:1;border-radius:40px;padding:9px 0}.dock svg{width:23px;height:23px;stroke-width:2.1}.dock button:first-child svg{fill:currentColor}
 .inside .dock,body:not(.inside) #chatBtn{display:none}
-dialog,.panel{color:var(--ink);border-radius:26px}dialog{background:color-mix(in srgb,var(--bg) 87%,transparent);padding:26px}dialog::backdrop{background:#12121866}label{color:var(--sub);margin-top:16px}input{border-radius:14px;border:1px solid var(--line)}#close,#authClose,#hideChat{float:right;padding:4px 11px;font-size:21px}#authContent p{margin:12px 0;overflow-wrap:anywhere}#authContent .primary,#switch{width:100%;margin-top:10px}#switch{background:transparent}#authError,#err{color:#d6444b}#faces{display:flex;gap:3px}#faces button{padding:6px;flex:1;font-size:21px}#faces .picked{border-color:var(--ink)}.bigFace{font-size:54px}
+dialog,.panel{color:var(--ink);border-radius:26px}dialog{background:color-mix(in srgb,var(--bg) 87%,transparent);padding:26px}dialog::backdrop{background:#12121866}label{color:var(--sub);margin-top:16px}input{border-radius:14px;border:1px solid var(--line)}#close,#authClose,#hideChat{float:right;padding:4px 11px;font-size:21px}#authContent p{margin:12px 0;overflow-wrap:anywhere}#credentials .primary,#switch{width:100%;margin-top:10px}#switch{background:transparent}#authError,#err{color:#d6444b}#faces{display:flex;gap:3px}#faces button{padding:6px;flex:1;font-size:21px}#faces .picked{border-color:var(--ink)}.bigFace{font-size:54px}
 #live{max-width:1020px}#live .layout{display:block}.panel{background:var(--soft);border:1px solid var(--line)}.panel button,.panel select{background:var(--bg)}#people span{background:var(--soft)}#status{color:#229a79}button#leave{background:#ff46581a;color:#db3e4b}#live .row{gap:8px}#roomid{font-size:22px}
 #chatBtn{position:fixed;right:5%;bottom:calc(25px + env(safe-area-inset-bottom));padding:17px;width:64px;height:64px;border-radius:50%;z-index:6}#chatBtn svg{width:28px;height:28px}#dot{width:15px;height:15px;border-radius:50%;position:absolute;top:1px;right:2px;background:#ff3044;border:2px solid var(--bg)}
 #drawer{position:fixed;right:5%;bottom:calc(101px + env(safe-area-inset-bottom));width:min(390px,90%);background:var(--glass);z-index:5;animation:appear .2s ease}#msgs{height:min(42dvh,350px)}#msgs b{color:var(--ink);display:block;font-size:13px}#msgs p{color:var(--ink);background:var(--bg);padding:10px 14px;border-radius:17px}#chat .primary,#toast{background:var(--ink);color:var(--bg)}#toast{z-index:10}#msg{background:var(--bg)}
@@ -2225,7 +2633,7 @@ body.talking:not(.compact){overflow:hidden}#calls{position:fixed;inset:0;height:
 #calls.mini :is(#tools,#moreTools,.callhead>div,#retry,#unblock),#calls.mini #stage.focused .person:not(.major){display:none}#calls.mini .callhead{position:absolute;top:4px;left:4px;z-index:5;width:auto}#calls.mini #minimize{background:#1414199c;min-height:34px;height:34px;width:34px}#calls.mini #stage .face{font-size:34px}#calls.mini #stage .person b{font-size:11px;bottom:6px;left:5px}
 @media(max-width:650px){#install{font-size:12px;padding:9px}nav{gap:6px}#live .callbar button{flex:1;padding:13px 5px;font-size:14px}#callNote{width:100%;font-size:12px;text-align:center}#reactions{gap:4px}#reactions button{flex:1;width:auto;padding:6px 2px;min-width:30px;font-size:19px}#live #people span{padding:6px 9px;font-size:13px}#calls{padding-left:8px;padding-right:8px}#stage{gap:5px}#calls #tools button{min-width:0;width:clamp(56px,18vw,70px);padding:6px 1px}#stage .face{font-size:48px}#stage .person b{left:7px;bottom:8px}#stage.focused .person:not(.major){height:24%;width:30%}.talking:not(.compact) #chatBtn{right:22px;width:53px;height:53px;padding:11px}.talking:not(.compact) #drawer{bottom:98px;max-height:75dvh;overflow:auto}.callhead{gap:8px}.callhead strong{font-size:14px}#drawer{max-height:76dvh;overflow:auto}#msgs{height:min(40dvh,320px)}dialog{max-height:88dvh}#live #choose{flex:1;min-width:0}}
 @media(max-height:480px) and (orientation:landscape){#calls:not(.mini){flex-direction:row;padding:6px}#calls:not(.mini) .callhead{position:absolute;top:15px;left:18px;z-index:3;width:auto;background:#0006;border-radius:40px;padding-right:12px}#tools{flex-direction:column}#calls:not(.mini) #tools button{height:50px;width:56px;min-width:0}.talking:not(.compact) #chatBtn{bottom:15px;right:102px}#calls #moreTools{right:100px;max-width:240px;bottom:75px}#drawer{max-height:85dvh;overflow:auto}.talking:not(.compact) #drawer{bottom:12px}}
-#stage .person img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;z-index:1;background:#17161c}#stage .person b{z-index:2}#calls #backup,#calls #retry{font-size:12px;min-width:0;padding:6px 9px}#calls.mini #backup{display:none}.callhead{gap:6px}.callhead>div{flex:1}.callhead small{display:block;margin:2px 0 0}#stage:not(.focused)[data-count="3"] .person:first-child{grid-column:span 2}#calls #minimize{flex-shrink:0}#stage .person{isolation:isolate}#stage.focused .major{z-index:0}
+#stage .person>img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;z-index:1;background:#17161c}#stage .person b{z-index:2}#calls #backup,#calls #retry{font-size:12px;min-width:0;padding:6px 9px}#calls.mini #backup{display:none}.callhead{gap:6px}.callhead>div{flex:1}.callhead small{display:block;margin:2px 0 0}#stage:not(.focused)[data-count="3"] .person:first-child{grid-column:span 2}#calls #minimize{flex-shrink:0}#stage .person{isolation:isolate}#stage.focused .major{z-index:0}
 
 #playerBox{position:relative;width:100%;max-width:900px;margin:14px auto;background:#000;border-radius:16px;overflow:hidden;aspect-ratio:16/9}
 #playerBox #movie{width:100%;height:100%;max-height:none;margin:0;object-fit:contain;border-radius:0;display:block}
@@ -2734,15 +3142,128 @@ body.dark .googleBtn{
 .legalFoot a{color:var(--sub);text-decoration:none;padding:4px 6px}
 .legalFoot a:hover{color:var(--ink)}
 
+
+/* === v15 TURBO 60FPS PERFORMANCE + NATIVE ANDROID PROFILE + FIXED DP + PRO CHECKOUT === */
+/* 1. Turbo GPU Optimization: Remove heavy per-button & per-card backdrop-filter (eliminates lag!) */
+button,button.card,body.dark button.card,.gcard,.seat,.queueBox,.viewerBox,#queueBox{
+ backdrop-filter:none!important;-webkit-backdrop-filter:none!important;
+}
+button.card{contain:layout style}
+.dock,.glass,.sheet,dialog,#calls.screenMode:not(.mini) .callhead,#calls.screenMode:not(.mini) #tools{
+ backdrop-filter:blur(18px) saturate(165%)!important;-webkit-backdrop-filter:blur(18px) saturate(165%)!important;
+}
+body.dark button.card{background:linear-gradient(155deg,#191c27,#12141c)!important;border-color:rgba(255,255,255,.11)!important}
+button.card{background:linear-gradient(155deg,#ffffff,#f3f5fa)!important;border-color:rgba(15,23,42,.08)!important}
+
+/* 2. Crisp Circular Profile Pictures Everywhere (Zero Stretch / Zero Oval!) */
+#stage .person .face .callDp{
+ position:static!important;inset:auto!important;
+ width:clamp(76px,15vw,108px)!important;height:clamp(76px,15vw,108px)!important;
+ max-width:none!important;max-height:none!important;
+ border-radius:50%!important;object-fit:cover!important;background:#1e2230!important;
+ border:3px solid rgba(255,255,255,.28)!important;box-shadow:0 10px 28px rgba(0,0,0,.45)!important;
+ display:block!important;flex:none!important;
+}
+#stage.focused .person:not(.major) .face .callDp,#calls.mini #stage .face .callDp{
+ width:46px!important;height:46px!important;border-width:2px!important;
+}
+.proRing{box-shadow:0 0 0 3px #f59e0b,0 8px 24px rgba(245,158,11,.35)!important;border-color:#fde047!important}
+.avImg,.miniAv,.chatAv,.seatAvImg{border-radius:50%!important;object-fit:cover!important;flex:none!important}
+.avTxt{display:inline-grid;place-content:center;background:var(--soft);border-radius:50%}
+
+/* 3. Home Announcement Banner */
+.announceBar{
+ display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;
+ padding:10px 14px;border-radius:16px;margin-bottom:16px;font-size:13px;font-weight:600;
+ background:linear-gradient(135deg,rgba(10,132,255,.14),rgba(245,158,11,.14));
+ border:1px solid rgba(10,132,255,.28);color:var(--ink);
+}
+.annBtn{padding:6px 12px!important;min-height:30px!important;font-size:12px!important;border-radius:99px!important;background:var(--accent)!important;color:#fff!important;border:0!important}
+
+/* 4. Native Android/iOS Full Profile View */
+#profileView{max-width:620px;margin:0 auto;display:grid;gap:14px}
+.npCard{background:var(--soft);border:1px solid var(--line);border-radius:24px;overflow:hidden;box-shadow:0 8px 24px rgba(0,0,0,.07)}
+body.dark .npCard{background:#13161f;border-color:rgba(255,255,255,.09);box-shadow:0 12px 30px rgba(0,0,0,.35)}
+.npCover{height:108px;position:relative;display:flex;justify-content:flex-end;align-items:flex-start;padding:12px 14px}
+.npProPill{background:rgba(17,18,22,.72);color:#fde047;border:1px solid rgba(253,224,71,.45);padding:5px 11px;border-radius:99px;font-size:11px;font-weight:800;letter-spacing:.4px}
+.npFreePill{background:rgba(17,18,22,.48);color:#fff;padding:4px 10px;border-radius:99px;font-size:11px;font-weight:700}
+.npHead{display:flex;align-items:flex-end;gap:16px;padding:0 18px 14px;margin-top:-44px;position:relative;flex-wrap:wrap}
+.npAvBox{position:relative;flex:none}
+.npAvImg{width:92px;height:92px;border-radius:50%;object-fit:cover;display:block;border:4px solid var(--bg);background:#1c2030;box-shadow:0 8px 22px rgba(0,0,0,.22)}
+body.dark .npAvImg{border-color:#13161f}
+.npAvTxt{display:grid;place-content:center;font-size:40px}
+.npHeroAv{width:76px;height:76px;border-radius:50%;margin:0 auto;display:grid;place-content:center;font-size:36px;background:var(--accent-soft);border:1px solid var(--accent-border)}
+.npCamBtn{position:absolute;right:-2px;bottom:-2px;width:32px!important;height:32px!important;min-height:32px!important;padding:0!important;border-radius:50%!important;font-size:14px!important;background:var(--accent)!important;color:#fff!important;border:2px solid var(--bg)!important;display:grid;place-content:center}
+.npIdentity{flex:1;min-width:170px;padding-top:46px;text-align:left}
+.npNameRow{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.npNameRow h2{margin:0;font-size:21px;line-height:1.2}
+.npLinkBtn{margin-top:4px;padding:2px 0!important;min-height:22px!important;font-size:12px!important;background:transparent!important;border:0!important;box-shadow:none!important;color:#ef4444!important}
+.npStats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;padding:4px 18px 14px}
+.npStat{background:var(--bg);border:1px solid var(--line);border-radius:16px;padding:11px 8px;text-align:center}
+body.dark .npStat{background:#0c0e14}
+.npStat b{display:block;font-size:16px}
+.npStat small{display:block;font-size:11.5px;margin-top:2px}
+.npXpWrap{padding:0 18px 18px}
+.npProBox{padding:16px 18px;border-radius:22px;background:linear-gradient(135deg,rgba(245,158,11,.14),rgba(10,132,255,.14));border:1px solid rgba(245,158,11,.35);text-align:left}
+.npProBox.isPro{background:linear-gradient(135deg,rgba(34,197,94,.16),rgba(10,132,255,.12));border-color:rgba(34,197,94,.4)}
+.npProTop{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
+.npProTop>div:first-child{flex:1;min-width:190px}
+.npProTop b{display:block;font-size:15.5px}
+.npProTop small{display:block;font-size:12.5px;margin-top:3px;line-height:1.4}
+.npProBtns{display:flex;gap:8px;flex-wrap:wrap;flex:none}
+.npProBtns button{padding:10px 16px!important;min-height:40px!important;font-size:13.5px!important;width:auto!important;margin:0!important}
+.npOfferTag{margin-top:10px;padding:7px 11px;border-radius:12px;background:rgba(245,158,11,.18);color:var(--ink);font-size:12px;font-weight:700}
+.trialBtn{background:linear-gradient(135deg,#22c55e,#16a34a)!important;color:#fff!important;border:0!important;font-weight:750!important}
+.npRefBar{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:12px}
+.npRefBar code{font-size:14px;font-weight:800;letter-spacing:1.3px;padding:7px 12px;border-radius:12px;background:var(--bg);border:1px solid var(--line)}
+.npRefBar button,.btnWa{padding:8px 13px!important;min-height:36px!important;font-size:13px!important;border-radius:14px!important;text-decoration:none;display:inline-flex;align-items:center;font-weight:650}
+.npList{background:var(--soft);border:1px solid var(--line);border-radius:22px;overflow:hidden}
+body.dark .npList{background:#13161f;border-color:rgba(255,255,255,.09)}
+.npRow{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;padding:14px 18px!important;border:0!important;border-bottom:1px solid var(--line)!important;border-radius:0!important;background:transparent!important;color:var(--ink)!important;text-decoration:none;font-size:14.5px;font-weight:600;box-shadow:none!important;text-align:left}
+.npRow:last-child{border-bottom:0!important}
+.npRow i{font-style:normal;opacity:.55;font-size:19px}
+.npAdminRow{background:linear-gradient(135deg,rgba(245,158,11,.18),rgba(234,179,8,.08))!important;color:var(--ink)!important}
+.npDangerRow{color:#ef4444!important}
+.swRow{display:flex;gap:7px;align-items:center}
+.swBtn{width:28px!important;height:28px!important;min-height:28px!important;padding:0!important;border-radius:50%!important;font-size:12px!important;color:#fff!important;border:2px solid transparent!important;display:grid;place-content:center}
+.swBtn.active{border-color:var(--ink)!important;transform:scale(1.1)}
+.btnAdminLink{padding:11px 16px;border-radius:18px;background:linear-gradient(135deg,#f59e0b,#d97706);color:#111;font-weight:750;text-decoration:none;display:inline-flex;align-items:center}
+
+/* 5. Premium Pro Checkout Sheet + Razor-Sharp SVG UPI QR */
+dialog#proModal{max-height:92dvh;overflow-y:auto}
+.proOfferBar{padding:9px 12px;border-radius:14px;margin-bottom:10px;font-size:12.5px;font-weight:700;text-align:center;background:linear-gradient(135deg,rgba(245,158,11,.22),rgba(10,132,255,.16));border:1px solid rgba(245,158,11,.4)}
+.trialBanner{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:12px 14px;border-radius:16px;margin-bottom:12px;background:rgba(34,197,94,.14);border:1px solid rgba(34,197,94,.35);text-align:left}
+.trialBanner b{display:block;font-size:14px}
+.trialBanner small{display:block;font-size:11.5px}
+.perkGrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin-bottom:14px;text-align:left}
+.perkGrid span{padding:7px 10px;border-radius:12px;background:var(--soft);border:1px solid var(--line);font-size:12px;font-weight:600}
+.planBtn{position:relative;overflow:visible!important}
+.offTag{position:absolute;top:-8px;right:8px;font-style:normal;padding:2px 7px;border-radius:99px;font-size:10px;font-weight:800;background:#16a34a;color:#fff}
+.priceLine{display:flex;align-items:baseline;gap:6px;margin:2px 0}
+.priceLine span{font-size:21px;font-weight:800}
+.priceLine s{font-size:12.5px;color:var(--sub);opacity:.8}
+.couponRow{display:flex;gap:8px;margin-bottom:12px}
+.couponRow input{flex:1;margin:0;text-transform:uppercase}
+.couponRow button{flex:none;padding:0 16px!important}
+.qrCard{background:#fff;border-radius:16px;padding:8px;border:1px solid var(--line);display:flex;flex-direction:column;align-items:center;gap:4px;flex:none;box-shadow:0 6px 20px rgba(0,0,0,.14)}
+.qrSvg{width:162px!important;height:162px!important;stroke:none!important;display:block!important;object-fit:contain;border-radius:8px}
+.qrAmt{font-size:11.5px;font-weight:750;color:#111216!important}
+
+/* 6. 4 Live Pro Studio Camera Filters */
+#stage.glowCam .person:not(.isShare) video{filter:brightness(1.07) contrast(1.03) saturate(1.12)}
+#stage.warmCam .person:not(.isShare) video{filter:sepia(.16) saturate(1.22) contrast(1.04) brightness(1.03)}
+#stage.vividCam .person:not(.isShare) video{filter:saturate(1.38) contrast(1.08) brightness(1.03)}
+#stage.noirCam .person:not(.isShare) video{filter:grayscale(1) contrast(1.18) brightness(1.04)}
+
 </style>
 <header><nav><div class=brand><svg viewBox="0 0 40 40"><path d="M3 34V19a17 17 0 0134 0v15q0 6-6 2l-5-4-6 5-6-5-5 4q-6 4-6-2"/><g fill="var(--bg)"><rect x="12" y="15" width="5" height="9" rx="2.5"/><rect x="23" y="15" width="5" height="9" rx="2.5"/></g></svg>SquadRoom</div><button id=install hidden>Install</button><button id=theme><svg viewBox="0 0 24 24"><path d="M20 15A9 9 0 019 4a9 9 0 1 0 11 11Z"/></svg></button><button id=profile><b id=avatar></b><span id=nick></span><small id=xpPill></small></button></nav></header>
-<main id=home><div class=hero id=hero><div class=cover><canvas id=art width=440 height=160></canvas><div class=badge>✦ &nbsp; SquadRoom Originals</div></div><div class=intro><div class=tag>PRIVATE HANGOUT</div><h1>Bring your <br>squad together.</h1><p>Watch, play and chat in your own room.</p><div class=row><button id=create class=primary><svg viewBox="0 0 24 24"><path d="M12 4v16M4 12h16"/></svg>Create room</button><button id=join><svg viewBox="0 0 24 24"><path d="M14 3h6v18h-6M3 12h12m-5-5 5 5-5 5"/></svg>Join room</button></div></div></div>
+<main id=home><div id=announceBar class=announceBar hidden></div><div class=hero id=hero><div class=cover><canvas id=art width=440 height=160></canvas><div class=badge>✦ &nbsp; SquadRoom Originals</div></div><div class=intro><div class=tag>PRIVATE HANGOUT</div><h1>Bring your <br>squad together.</h1><p>Watch, play and chat in your own room.</p><div class=row><button id=create class=primary><svg viewBox="0 0 24 24"><path d="M12 4v16M4 12h16"/></svg>Create room</button><button id=join><svg viewBox="0 0 24 24"><path d="M14 3h6v18h-6M3 12h12m-5-5 5 5-5 5"/></svg>Join room</button></div></div></div>
 <div id=recentWrap hidden><div class="row section" style="margin-top:22px;margin-bottom:10px"><h3>⚡ Recent rooms</h3><button type=button id=clearRecent class=clearBtn>Clear</button></div><div id=recentList class="row wrap"></div></div><div id=exploreHead class="row section"><h2 id=heading>Explore activities</h2><small>Choose one to start a room</small></div><div id=cards></div>
 <section id=groupsView hidden>
 <div class="row section"><h2>Live Random Groups</h2><button id=refreshGroups>↻ Refresh</button></div>
 <div class="row wrap" style="margin-bottom:16px"><button id=joinRandomGroup class=primary>🎲 Join Random Group</button><button id=createPubGroup>+ Create Public Group</button></div>
 <div id=groupsList></div>
-</section><footer class=legalFoot><a href=/privacy>Privacy</a> · <a href=/terms>Terms</a> · <a href=/refund>Refunds</a></footer></main>
+</section><section id=profileView hidden></section><footer class=legalFoot><a href=/privacy>Privacy</a> · <a href=/terms>Terms</a> · <a href=/refund>Refunds</a></footer></main>
 <div class="dock glass">
 <button class=active><svg viewBox="0 0 24 24"><path d="M3 10l9-8 9 8v11h-6v-7H9v7H3z"/></svg>Home</button>
 <button><svg viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="4"/><path d="M10 9l5 3-5 3z"/></svg>Party</button>
@@ -2753,7 +3274,6 @@ body.dark .googleBtn{
 <dialog id=auth><button id=authClose aria-label="Close">×</button><div id=authContent></div></dialog>
 <dialog id=notice><h2>Use backup?</h2><p>Both people must enable it. Encrypted audio and low-resolution snapshots pass through temporary server storage. Expect a short delay.</p><button id=allowBackup class=primary>Enable backup</button> <button id=denyBackup>Cancel</button></dialog><dialog id=modal><button id=close aria-label=Close>×</button><h2 id=title></h2><form id=form><label>Display name<input id=name maxlength=20 required></label><label id=codefield>Room code<input id=code maxlength=8 placeholder="4–8 characters"></label><div id=customCodeField hidden><label>Custom room code <span class=proTag>PRO</span><input id=customCode maxlength=8 placeholder="Optional · e.g. MOVIE99"></label><button type=button id=customCodeHint class=hintLink>⚡ Unlock custom room codes with Pro →</button></div><div id=err></div><button id=action class=primary></button></form></dialog>
 <dialog id=proModal class=bsheet><div class=grabber></div><button id=proClose class=floatClose aria-label=Close>×</button><div id=proContent></div></dialog>
-<dialog id=adminModal class=bsheet><div class=grabber></div><button id=adminClose class=floatClose aria-label=Close>×</button><div id=adminContent></div></dialog>
 <dialog id=modeSheet class=bsheet><div class=grabber></div><div class="row sheetHead"><h2>Choose Activity</h2><button id=sheetClose aria-label=Close>×</button></div><div id=sheetGrid></div></dialog>
 <dialog id=pollModal class=bsheet><div class=grabber></div><div class="row sheetHead"><h2>📊 Create Live Poll</h2><button id=pollClose aria-label=Close>×</button></div><form id=pollForm><label>Question<input name=q maxlength=100 placeholder="e.g. Which movie should we watch next?" required></label><label>Option 1<input name=o1 maxlength=50 placeholder="Option 1" required></label><label>Option 2<input name=o2 maxlength=50 placeholder="Option 2" required></label><label>Option 3 (Optional)<input name=o3 maxlength=50 placeholder="Option 3"></label><label>Option 4 (Optional)<input name=o4 maxlength=50 placeholder="Option 4"></label><button class=primary type=submit style="width:100%;margin-top:14px">Launch Poll</button></form></dialog>
 <dialog id=imgModal class=imgLightbox><button id=imgModalClose aria-label=Close>×</button><img id=imgModalPic alt="Shared photo"></dialog>
